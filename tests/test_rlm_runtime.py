@@ -987,7 +987,10 @@ def test_build_adapter_always_sets_an_explicit_adapter() -> None:
     assert type(chat) is dspy.ChatAdapter
     assert chat.use_json_adapter_fallback is False
     assert type(build_adapter("json")) is dspy.JSONAdapter
-    assert type(build_adapter("xml")) is dspy.XMLAdapter
+    xml = build_adapter("xml")
+    assert type(xml) is dspy.XMLAdapter
+    # XMLAdapter inherits ChatAdapter's JSON fallback; a forced format has none.
+    assert xml.use_json_adapter_fallback is False
     assert type(build_adapter(None)) is dspy.ChatAdapter
 
 
@@ -1102,8 +1105,13 @@ def test_run_task_drives_real_dspy_lm_adapter_and_repl(
     assert len(engine.requests) == 2
     # The second prompt carries the first step's code and its REPL output.
     second_prompt = engine.requests[1].messages[-1].text
-    assert "print(len(task))" in second_prompt
-    assert "9" in second_prompt
+    assert (
+        "=== Step 1 ===\n"
+        "Reasoning: Inspect the task first.\n"
+        "Code:\n"
+        "```python\nprint(len(task))\n```\n"
+        "Output (2 chars):\n9\n"
+    ) in second_prompt
 
     domain_events = domain_events_from_otel_records(events)
     requests = [e for e in domain_events if e.get("event_type") == "llm.request"]
@@ -1114,6 +1122,50 @@ def test_run_task_drives_real_dspy_lm_adapter_and_repl(
     assert responses[0]["stats"]["generated_tokens"] == 10
     assert responses[1]["data"]["finish_reason"] == "stop"
     assert "SUBMIT(answer='four')" in responses[1]["data"]["response_text"]
+
+
+def test_repl_history_prompt_labels_each_step_output() -> None:
+    """The history text shown to the model is this loop's own contract: every
+    step's output carries a label and its true length, DSPy truncates long
+    output, and DSPy's custom-type markers cannot pass through as such."""
+    marker = "<<CUSTOM-TYPE-START-IDENTIFIER>>"
+    interpreter = _ExecuteInterpreter(
+        ["x" * 12_000, f"{marker}ok", "", FinalOutput({"answer": "ok"})]
+    )
+    rlm = RLM(_Signature, max_iterations=4, interpreter=interpreter)  # type: ignore[arg-type]
+    predictor = _PredictorSequence(
+        [
+            _pred("first", "print('x' * 12000)"),
+            _pred("second", "print(marker)"),
+            _pred("", "x = 1"),
+            _pred("fourth", "SUBMIT(answer='ok')"),
+        ]
+    )
+    rlm.generate_action = predictor  # type: ignore[assignment]
+
+    rlm.forward(task="demo task")
+
+    history = predictor.calls[-1]["repl_history"]
+    assert isinstance(history, REPLHistory)
+    half = "x" * 5_000
+    assert history.format() == (
+        "=== Step 1 ===\n"
+        "Reasoning: first\n"
+        "Code:\n```python\nprint('x' * 12000)\n```\n"
+        "Output (12,000 chars):\n"
+        f"{half}\n\n... (2,000 characters omitted) ...\n\n{half}\n"
+        "=== Step 2 ===\n"
+        "Reasoning: second\n"
+        "Code:\n```python\nprint(marker)\n```\n"
+        f"Output ({len(marker) + 2} chars):\n"
+        "[CUSTOM-TYPE-START]ok\n"
+        "=== Step 3 ===\n"
+        "Code:\n```python\nx = 1\n```\n"
+        "Output (38 chars):\n"
+        "(no output - did you forget to print?)"
+    )
+    # The stored steps keep the raw output; only the prompt text is labelled.
+    assert [entry.output for entry in history][1] == f"{marker}ok"
 
 
 def test_forward_recovers_from_generic_interpreter_exception() -> None:
@@ -1218,9 +1270,10 @@ def test_forward_recovers_from_invalid_fenced_code_block() -> None:
     ],
 )
 def test_built_lm_reports_reasoning_models_as_reasoning_capable(model: str) -> None:
-    """These profiles rely on DSPy's native reasoning path. DSPy decides that
-    from its bundled model metadata; if a model drops out of it, the profile
-    silently stops emitting native reasoning. Guard it here."""
+    """These profiles rely on DSPy's native reasoning path. DSPy's LiteLLM
+    engine decides that from LiteLLM's pinned model map; if a model drops out
+    of it, the profile silently stops emitting native reasoning. Guard it
+    here."""
 
     lm = build_lm(api_base="https://openrouter.ai/api/v1", model=model, api_key="")
 

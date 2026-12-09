@@ -365,11 +365,36 @@ def test_chatgpt_engine_sends_streamed_responses_request(
     assert call["input"] == [
         {"role": "user", "content": [{"type": "input_text", "text": "hello"}]}
     ]
-    assert call["reasoning"]["effort"] == "high"
+    assert call["reasoning"] == {"effort": "high"}
     assert call["text"] == {"verbosity": "low"}
     assert call["seed"] == 7
     # The backend rejects sampling and length controls.
     assert not {"temperature", "top_p", "max_output_tokens", "max_tokens"} & set(call)
+
+
+@pytest.mark.parametrize(
+    ("reasoning", "sent"),
+    [
+        # DSPy asks for an "auto" summary on every reasoning request; the
+        # backend gets one only when the profile names it.
+        ({"effort": "low"}, {"effort": "low"}),
+        (
+            {"effort": "low", "summary": "detailed"},
+            {"effort": "low", "summary": "detailed"},
+        ),
+    ],
+)
+def test_chatgpt_engine_sends_reasoning_summary_only_when_profile_names_one(
+    monkeypatch: pytest.MonkeyPatch,
+    reasoning: dict[str, str],
+    sent: dict[str, str],
+) -> None:
+    calls = _patch_litellm_responses(monkeypatch, {"id": "resp_123", "output": []})
+
+    _chatgpt_lm(reasoning=reasoning)("hello")
+
+    (call,) = calls
+    assert call["reasoning"] == sent
 
 
 def test_chatgpt_engine_defaults_instructions_without_system_prompt(

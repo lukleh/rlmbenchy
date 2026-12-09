@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import ast
 import dataclasses
+import json
 import re
 from typing import Any
 
@@ -284,6 +285,24 @@ def extract_lm_reasoning_text(response: Any) -> str | None:
     return None
 
 
+def _xml_or_json_output_field_text(raw: str, field_name: str) -> str | None:
+    """Read an output field the XML or JSON adapter asked the model to write."""
+
+    xml_match = re.search(
+        rf"<{re.escape(field_name)}>(.*?)</{re.escape(field_name)}>", raw, re.DOTALL
+    )
+    if xml_match:
+        return xml_match.group(1).strip() or None
+    try:
+        parsed = json.loads(raw)
+    except ValueError:
+        return None
+    value = parsed.get(field_name) if isinstance(parsed, dict) else None
+    if isinstance(value, str):
+        return value.strip() or None
+    return None
+
+
 def extract_dspy_output_field_text(text: Any, field_name: str) -> str | None:
     raw = str(text or "")
     if not raw.strip():
@@ -291,7 +310,7 @@ def extract_dspy_output_field_text(text: Any, field_name: str) -> str | None:
 
     matches = list(_DSPY_OUTPUT_FIELD_RE.finditer(raw))
     if not matches:
-        return None
+        return _xml_or_json_output_field_text(raw, field_name.strip())
 
     target = field_name.strip().lower()
     for index, match in enumerate(matches):
@@ -414,28 +433,41 @@ def extract_usage(
 ) -> dict[str, int | None]:
     """Return `{prompt_tokens, generated_tokens, total_tokens}` for logging.
 
-    Preference: current response usage first, then the DSPy history entry's
-    top-level `usage` dict. Never probes `lm.history` — that would allow a
-    later call to bleed into an earlier call's log.
+    Preference: the usage DSPy recorded for this call in its history entry,
+    then the response's own usage. DSPy's record is the per-call truth: it is
+    empty for a cache hit and sums the candidates of an `n > 1` call, while the
+    response keeps the usage of the original, single completion.
     """
+    if isinstance(history_entry, dict):
+        usage_dict = history_entry.get("usage")
+        if isinstance(usage_dict, dict):
+            return extract_lm_token_usage({"usage": usage_dict})
     if response is not None:
         usage = extract_lm_token_usage(response)
         if _has_token_usage(usage):
             return usage
-    if isinstance(history_entry, dict):
-        usage_dict = history_entry.get("usage")
-        if usage_dict is not None:
-            return extract_lm_token_usage({"usage": usage_dict})
     return _empty_token_usage()
 
 
-def extract_cost(response: Any) -> float | None:
-    """Return the LM-reported cost in USD, or None if unknown.
+def extract_cost(
+    response: Any, history_entry: dict[str, Any] | None = None
+) -> float | None:
+    """Return the provider-reported cost in USD, or None if unknown.
 
-    Only consults the current response — no history fallback, no estimation.
+    Only consults the call's own responses: no history fallback, no
+    estimation. A call DSPy answered from its cache was not billed; DSPy
+    records it with empty usage, and it gets no cost here.
     """
     if response is None:
         return None
+    if isinstance(history_entry, dict) and history_entry.get("usage") == {}:
+        return None
+    if isinstance(response, (list, tuple)):
+        # Every candidate of an `n > 1` call is a billed completion.
+        costs = [
+            cost for item in response if (cost := extract_lm_cost(item)) is not None
+        ]
+        return sum(costs) if costs else None
     return extract_lm_cost(response)
 
 
@@ -660,6 +692,31 @@ def request_messages(request: Request) -> list[dict[str, Any]]:
     return messages
 
 
+def _without_empty_values(items: list[tuple[str, Any]]) -> dict[str, Any]:
+    return {key: value for key, value in items if value is not None and value != ()}
+
+
+def request_options(request: Request) -> dict[str, Any]:
+    """Generation options a canonical DSPy request carries.
+
+    An adapter folds every per-call option into the request, so this is where
+    the effective temperature, token limit, reasoning setting, and response
+    format of a call are found.
+    """
+
+    config = request.config
+    options: dict[str, Any] = {}
+    for field in dataclasses.fields(config):
+        value = getattr(config, field.name)
+        if field.name == "extensions" or value is None or value == ():
+            continue
+        if dataclasses.is_dataclass(value) and not isinstance(value, type):
+            value = dataclasses.asdict(value, dict_factory=_without_empty_values)
+        options[field.name] = value
+    options.update(config.extensions or {})
+    return options
+
+
 def prompt_and_messages(raw_prompt: Any) -> tuple[str | None, list[dict[str, Any]]]:
     """Split an LM call input into its prompt string and message list.
 
@@ -698,25 +755,36 @@ def redact_sensitive(value: Any) -> Any:
 # ---------------------------------------------------------------------------
 
 
-def history_entry_for_logged_call(
-    lm: Any,
-    *,
-    history_len_before: int | None,
-) -> dict[str, Any] | None:
+def history_entry_for_logged_call(lm: Any, outputs: Any) -> dict[str, Any] | None:
+    """Return the history entry DSPy recorded for the call that returned `outputs`.
+
+    DSPy returns the very object it stores in the entry: the response of a
+    request call, the output list of a prompt call. Matching on identity keeps
+    concurrent calls on one LM apart, which taking the newest entry does not.
+    """
+
     history = getattr(lm, "history", None)
-    if not isinstance(history, list) or not history:
+    if outputs is None or not isinstance(history, list):
         return None
-    if (
-        history_len_before is not None
-        and history_len_before >= 0
-        and len(history) <= history_len_before
-    ):
-        return None
-    entry = history[-1]
-    return entry if isinstance(entry, dict) else None
+    entries: list[Any] = list(history)
+    for entry in reversed(entries):
+        if not isinstance(entry, dict):
+            continue
+        response = entry.get("response")
+        if isinstance(response, tuple) and response:
+            # DSPy returns the first candidate of an `n > 1` request call.
+            response = response[0]
+        if response is outputs or entry.get("outputs") is outputs:
+            return entry
+    return None
 
 
 def lm_outputs_preview(outputs: Any) -> str:
+    if isinstance(outputs, Response):
+        # A request call returns the canonical response; its text may be empty.
+        return "".join(
+            part.text for part in outputs.message.parts if isinstance(part, TextPart)
+        )
     if isinstance(outputs, list) and outputs:
         first = outputs[0]
         if isinstance(first, dict):

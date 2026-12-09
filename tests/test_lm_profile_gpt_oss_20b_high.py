@@ -27,6 +27,7 @@ from rlmbenchy.runtime_config import (
     resolve_openrouter_api_key,
 )
 from rlmbenchy.workbench.config import LMProfile, load_lm_profile
+from tests.lm_profile_checks import last_provider_response, runtime_context
 
 PROFILE_PATH = BUNDLED_LM_PROFILES_DIR / "model-openrouter-openai-gpt-oss-20b_high.toml"
 
@@ -98,11 +99,6 @@ def _build_lm_from_profile(profile: LMProfile) -> dspy.LM:
     )
 
 
-def _last_raw_response(lm: dspy.LM) -> Any:
-    assert lm.history, "LM history should contain at least one entry after predict()"
-    return lm.history[-1].get("response")
-
-
 def _provider_reasoning_channel(response: Any) -> str:
     """Concatenate reasoning text surfaced by the provider via
     ``message.reasoning`` / ``message.reasoning_content``. Empty string means
@@ -145,10 +141,10 @@ def test_high_surfaces_provider_reasoning_channel(
 ) -> None:
     lm = _build_lm_from_profile(profile)
 
-    with dspy.context(lm=lm):
+    with runtime_context(lm):
         pred = dspy.Predict(_ReasoningCodeSig)(task=TILING_PROBLEM)
 
-    channel = _provider_reasoning_channel(_last_raw_response(lm))
+    channel = _provider_reasoning_channel(last_provider_response(lm))
 
     with capsys.disabled():
         print("\n=== _high — provider reasoning channel (first 400 chars) ===")

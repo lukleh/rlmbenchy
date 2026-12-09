@@ -20,6 +20,7 @@ from tests.lm_profile_checks import (
     LIVE_CALL_CLIENT_TIMEOUT_S,
     LIVE_CALL_HARD_TIMEOUT_S,
     live_call_deadline,
+    runtime_context,
 )
 
 PROFILE_PATH = BUNDLED_LM_PROFILES_DIR / "model-nvidia-google-gemma-3-27b-it.toml"
@@ -99,7 +100,7 @@ def test_live_profile_smoke_surfaces_answer(
                 LIVE_CALL_HARD_TIMEOUT_S,
                 f"live NVIDIA Gemma profile smoke timed out after {LIVE_CALL_HARD_TIMEOUT_S}s",
             ),
-            dspy.context(lm=lm),
+            runtime_context(lm),
         ):
             pred = dspy.Predict(_AnswerSig)(
                 question=question,

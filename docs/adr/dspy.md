@@ -19,6 +19,8 @@ Where DSPy appears today (updated for DSPy 3.5.0):
   `dspy.Signature`, `dspy.Tool`, and DSPy's REPL primitives
   (`CodeInterpreter`, `FinalOutput`, `REPLHistory`). This is our own loop,
   not `dspy.RLM`; upstream's module has since moved to `dspy.History`.
+  The loop still shows its history as one block of text, rendered by
+  `_StepEntry`, a small subclass of DSPy's `REPLEntry`.
 - `rlmbenchy/rlm/signatures.py` — builds signatures dynamically via
   `dspy.make_signature`, `dspy.InputField`, `dspy.OutputField`.
 - `rlmbenchy/rlm/lm.py` — `build_lm()` returns `dspy.LM` instances. Stock
@@ -27,7 +29,8 @@ Where DSPy appears today (updated for DSPy 3.5.0):
   DSPy engine (`complete(Request) -> Response`) passed as `engine=`.
 - `rlmbenchy/rlm/runtime.py` — `build_adapter()` always returns an explicit
   `dspy.ChatAdapter`, `dspy.JSONAdapter`, or `dspy.XMLAdapter`;
-  `LMLoggingCallback` implements `dspy.utils.callback.BaseCallback`.
+  `LMLoggingCallback` implements `dspy.utils.callback.BaseCallback` and
+  finds the history entry of each call by the object the call returned.
 - `rlmbenchy/rlm/_response_extraction.py` — reads DSPy's canonical
   `dspy.lm15` `Request` and `Response` objects for the telemetry log.
 - `rlmbenchy/rlm/executor.py` — wraps callables as `dspy.Tool` and
@@ -85,6 +88,42 @@ explicit `reasoning` field in the signature by declaring
 - Choices DSPy would otherwise make for us are pinned in our code so that
   an upgrade cannot change a run silently: the engine (`litellm`), the
   API family (`model_type`), and the adapter.
+
+## The 3.5.0 Upgrade, Checked Against 3.2.1
+
+Every bundled LM profile was replayed on DSPy 3.2.1 and on 3.5.0 with the
+network stubbed out: a plain call, an adapter call, an adapter call with
+per-call options, and a scripted three-step RLM run. The prompts are
+identical. The request options differ in four ways, all of them DSPy's:
+
+- Chat requests carry `n: 1`. LiteLLM drops it again for NVIDIA NIM.
+- A token limit goes out as `max_completion_tokens` instead of `max_tokens`
+  on the `openrouter/` and `openai/` routes. NVIDIA NIM still receives
+  `max_tokens`. An OpenAI-compatible server behind a profile has to accept
+  the new name; older llama.cpp builds read only `max_tokens`.
+- The ChatGPT transport no longer passes LiteLLM's `retry_strategy`. DSPy
+  retries a failed call itself, `num_retries` times.
+- In `json` adapter mode, the structured-output schema sent for a model
+  that reasons natively no longer lists the `reasoning` field. The prompt
+  never asked for it; 3.2.1 sent a schema that did.
+
+Three DSPy 3.5 defaults are deliberately not taken, each in one place:
+
+- `build_lm` carries a profile's `reasoning` table in `extra_body`, so it
+  reaches the provider as written. DSPy now reads `reasoning` as its own
+  effort dial and would send `reasoning_effort` in its place, which LiteLLM
+  refuses for every model it does not list as reasoning-capable.
+- `ChatGPTResponsesEngine` sends a reasoning `summary` only when the
+  profile names one. DSPy adds `summary: "auto"` to every reasoning request.
+- `_StepEntry` keeps the `Output (N chars):` line of each REPL step. DSPy
+  removed it when its own RLM moved to a multi-turn transcript.
+
+`tests/test_lm_profile_wire_requests.py` pins what every bundled profile
+sends, and `tests/test_rlm_runtime.py` pins the step rendering.
+
+Not adopted, and open for a later decision: XML as the default adapter,
+DSPy's native lm15 engine in place of LiteLLM, reasoning summaries on the
+ChatGPT transport, and the multi-turn history of upstream's RLM.
 
 ## Options Considered
 

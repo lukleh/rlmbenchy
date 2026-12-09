@@ -6,6 +6,7 @@ from dataclasses import replace
 from typing import Any
 
 import dspy
+from dspy.clients._litellm import get_litellm
 from dspy.clients.engines.litellm_errors import litellm_errors
 from dspy.clients.lm15_boundary import request_kwargs as request_to_sdk_kwargs
 from dspy.clients.lm15_boundary import response_value
@@ -31,6 +32,14 @@ from rlmbenchy.runtime_config import (
 
 # Provider options the ChatGPT backend accepts next to the canonical request.
 _CHATGPT_PASSTHROUGH_EXTENSIONS = ("text",)
+# Sampling and length settings the ChatGPT backend rejects. A profile that
+# sets one still builds; the setting is not sent.
+_CHATGPT_REJECTED_SETTINGS = (
+    "temperature",
+    "top_p",
+    "max_tokens",
+    "max_completion_tokens",
+)
 
 
 class ChatGPTResponsesEngine:
@@ -53,11 +62,13 @@ class ChatGPTResponsesEngine:
         api_key: str,
         extra_headers: dict[str, Any] | None = None,
         timeout: Any = None,
+        reasoning_summary: str | None = None,
     ) -> None:
         self.api_base = api_base
         self._api_key = api_key
         self.extra_headers = dict(extra_headers or {})
         self.timeout = timeout
+        self.reasoning_summary = reasoning_summary
 
     def __repr__(self) -> str:
         return f"{type(self).__name__}(api_base={self.api_base!r})"
@@ -66,12 +77,17 @@ class ChatGPTResponsesEngine:
         config = request.config
         extensions = dict(config.extensions or {})
         instructions = str(extensions.get("instructions") or "").strip()
+        reasoning = config.reasoning
+        if reasoning is not None:
+            # DSPy asks for a reasoning summary on every reasoning request.
+            # This transport sends one only when the profile names it.
+            reasoning = replace(reasoning, summary=self.reasoning_summary)
         # The backend rejects sampling and length controls, so only the
         # reasoning dial and the accepted provider options are forwarded.
         wire_request = replace(
             request,
             config=Config(
-                reasoning=config.reasoning,
+                reasoning=reasoning,
                 extensions={
                     key: extensions[key]
                     for key in _CHATGPT_PASSTHROUGH_EXTENSIONS
@@ -102,8 +118,9 @@ class ChatGPTResponsesEngine:
         return data
 
     def complete(self, request: Request) -> Response:
-        import litellm
-
+        # LiteLLM as DSPy's own LiteLLM engine loads it, with DSPy's defaults
+        # applied: no help banner on stdout for each failed call.
+        litellm = get_litellm(feature="the ChatGPT Responses transport")
         data = self._arguments(request)
         with litellm_errors(model=request.model):
             stream = litellm.responses(**data)
@@ -157,6 +174,26 @@ def resolve_model_api_key(
         return chatgpt_auth.access_token
 
     return ""
+
+
+def _send_reasoning_object_as_written(kwargs: dict[str, Any]) -> None:
+    """Send a profile's ``reasoning`` object to the provider untouched.
+
+    A profile's ``reasoning`` is the provider's own request field, such as
+    OpenRouter's ``{"enabled": true}``. DSPy reads the same key as its effort
+    dial and sends ``reasoning_effort`` in its place, which LiteLLM refuses
+    for every model it does not list as reasoning-capable. Carried in
+    ``extra_body``, the object reaches the request body as the profile wrote
+    it, and DSPy handles a signature's reasoning field as it does for a
+    profile without the setting.
+    """
+
+    reasoning = kwargs.get("reasoning")
+    if not isinstance(reasoning, dict):
+        return
+    extra_body = dict(kwargs.get("extra_body") or {})
+    extra_body.setdefault("reasoning", kwargs.pop("reasoning"))
+    kwargs["extra_body"] = extra_body
 
 
 def build_lm(
@@ -217,13 +254,21 @@ def build_lm(
     kwargs.update(extra_kwargs)
 
     if use_chatgpt_responses_lm:
+        # DSPy refuses a sampling or length setting on a reasoning model
+        # unless it has the one value OpenAI's public API takes.
+        for name in _CHATGPT_REJECTED_SETTINGS:
+            kwargs.pop(name, None)
         # Client settings belong to the engine: DSPy refuses them on an LM
         # that is built around a custom engine.
+        reasoning = kwargs.get("reasoning")
         engine = ChatGPTResponsesEngine(
             api_base=str(kwargs.pop("api_base")),
             api_key=str(kwargs.pop("api_key")),
             extra_headers=kwargs.pop("extra_headers", None),
             timeout=kwargs.pop("timeout", None),
+            reasoning_summary=reasoning.get("summary")
+            if isinstance(reasoning, dict)
+            else None,
         )
         kwargs.pop("engine", None)
         return dspy.LM(model_name, model_type=model_type, engine=engine, **kwargs)
@@ -232,4 +277,5 @@ def build_lm(
     # through its native engine and others through LiteLLM, depending on which
     # request options they carry.
     kwargs.setdefault("engine", "litellm")
+    _send_reasoning_object_as_written(kwargs)
     return dspy.LM(model_name, model_type=model_type, **kwargs)

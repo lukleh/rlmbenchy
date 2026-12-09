@@ -2,9 +2,10 @@
 
 Together with ``rlmbenchy/_litellm_bootstrap.py`` and the repo-root
 ``conftest.py``, this guards against silent drift in LiteLLM's
-``supports_reasoning(model)``. DSPy reads its own bundled snapshot;
-``tests/test_rlm_runtime.py`` pins that side. See
-``rlmbenchy/resources/lm_profiles/README.md`` for the full rationale. If any of these assertions regresses after a ``litellm``
+``supports_reasoning(model)``, which ``dspy.LM.supports_reasoning`` delegates
+to on DSPy's LiteLLM engine; ``tests/test_rlm_runtime.py`` pins the value
+DSPy reports. See ``rlmbenchy/resources/lm_profiles/README.md`` for the full
+rationale. If any of these assertions regresses after a ``litellm``
 bump, either the bundled ``model_prices_and_context_window_backup.json``
 stopped listing a model we rely on, or ``LITELLM_LOCAL_MODEL_COST_MAP`` is
 no longer set early enough in the import chain.

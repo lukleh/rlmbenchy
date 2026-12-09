@@ -25,6 +25,7 @@ from rlmbenchy.runtime_config import (
     resolve_openrouter_api_key,
 )
 from rlmbenchy.workbench.config import load_lm_profile
+from tests.lm_profile_checks import last_provider_response, runtime_context
 
 PROFILES_DIR = BUNDLED_LM_PROFILES_DIR
 
@@ -119,11 +120,10 @@ def test_openrouter_thinking_profile_surfaces_reasoning_channel(
 ) -> None:
     lm = _build_lm_from_profile(profile_filename)
 
-    with dspy.context(lm=lm):
+    with runtime_context(lm):
         pred = dspy.Predict(_ReasoningCodeSig)(task=TILING_PROBLEM)
 
-    assert lm.history, "LM history should contain at least one entry after predict()"
-    channel_len = _reasoning_channel_len(lm.history[-1].get("response"))
+    channel_len = _reasoning_channel_len(last_provider_response(lm))
 
     with capsys.disabled():
         print(f"\n[{profile_filename}] reasoning channel: {channel_len} chars")

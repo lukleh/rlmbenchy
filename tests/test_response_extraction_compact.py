@@ -10,7 +10,17 @@ from __future__ import annotations
 
 from typing import Any
 
-from dspy.lm15 import Message, Request, Response, TextPart, ThinkingPart, Usage
+import pytest
+from dspy.lm15 import (
+    Config,
+    Message,
+    Reasoning,
+    Request,
+    Response,
+    TextPart,
+    ThinkingPart,
+    Usage,
+)
 
 from rlmbenchy.rlm._response_extraction import (
     extract_cost,
@@ -20,6 +30,7 @@ from rlmbenchy.rlm._response_extraction import (
     extract_reasoning,
     extract_usage,
     prompt_and_messages,
+    request_options,
     response_to_dict,
 )
 
@@ -103,13 +114,23 @@ def test_extract_usage_falls_back_to_history_when_response_missing() -> None:
     }
 
 
-def test_extract_usage_prefers_response_over_history() -> None:
-    # Response wins even if history holds different tokens.
+def test_extract_usage_prefers_dspy_call_record_over_response() -> None:
+    # DSPy's record of the call wins: it is what the call itself spent.
     usage = extract_usage(_openai_chat_response(), _history_entry_with_usage())
     assert usage == {
-        "prompt_tokens": 42,
-        "generated_tokens": 8,
-        "total_tokens": 50,
+        "prompt_tokens": 5,
+        "generated_tokens": 7,
+        "total_tokens": 12,
+    }
+
+
+def test_extract_usage_is_empty_for_cache_hit() -> None:
+    # DSPy records a call it answered from its cache with empty usage.
+    usage = extract_usage(_openai_chat_response(), {"usage": {}})
+    assert usage == {
+        "prompt_tokens": None,
+        "generated_tokens": None,
+        "total_tokens": None,
     }
 
 
@@ -141,6 +162,22 @@ def test_extract_cost_returns_none_when_absent() -> None:
 
 def test_extract_cost_none_for_none_response() -> None:
     assert extract_cost(None) is None
+
+
+def test_extract_cost_none_for_cache_hit() -> None:
+    # The cached response still carries the cost of the original call.
+    assert extract_cost(_openai_chat_response(), {"usage": {}}) is None
+
+
+def test_extract_cost_sums_every_candidate() -> None:
+    responses = (
+        _openai_chat_response(),
+        {"choices": []},
+        _openai_chat_response(),
+    )
+
+    assert extract_cost(responses) == pytest.approx(0.00246)
+    assert extract_cost(({"choices": []},)) is None
 
 
 # ---------------------------------------------------------------------------
@@ -197,6 +234,37 @@ def test_extract_reasoning_none_when_absent() -> None:
 
 def test_extract_reasoning_none_for_none_response() -> None:
     assert extract_reasoning(None) is None
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        pytest.param(
+            "[[ ## reasoning ## ]]\nAdd them.\n\n[[ ## code ## ]]\nprint(4)\n\n"
+            "[[ ## completed ## ]]",
+            id="chat",
+        ),
+        pytest.param(
+            "<reasoning>\nAdd them.\n</reasoning>\n<code>\nprint(4)\n</code>",
+            id="xml",
+        ),
+        pytest.param('{"reasoning": "Add them.", "code": "print(4)"}', id="json"),
+    ],
+)
+def test_extract_reasoning_reads_output_field_of_every_adapter(content: str) -> None:
+    response = {"choices": [{"message": {"role": "assistant", "content": content}}]}
+
+    assert extract_reasoning(response) == "Add them."
+
+
+def test_extract_reasoning_prefers_output_field_over_provider_channel() -> None:
+    message = {
+        "role": "assistant",
+        "content": "<reasoning>\nAdd them.\n</reasoning>\n<code>\nprint(4)\n</code>",
+        "reasoning_content": "hidden provider reasoning",
+    }
+
+    assert extract_reasoning({"choices": [{"message": message}]}) == "Add them."
 
 
 # ---------------------------------------------------------------------------
@@ -276,6 +344,49 @@ def test_multi_candidate_history_response_logs_first_candidate() -> None:
 
     assert extract_preview(responses) == "Final answer: 4."
     assert extract_reasoning(responses) == "Add them."
+
+
+def test_extract_preview_is_empty_for_response_without_text() -> None:
+    response = Response(
+        id="resp_1",
+        model="openai/fake",
+        message=Message(role="assistant", parts=(ThinkingPart(text="Add them."),)),
+        finish_reason="length",
+        usage=Usage(input_tokens=42, output_tokens=8),
+    )
+
+    # A request call hands the response itself to the end callback.
+    assert extract_preview(response, response) == ""
+
+
+def test_request_options_renders_generation_options_of_request() -> None:
+    request = Request(
+        model="openai/fake",
+        messages=(Message.user("hello"),),
+        config=Config(
+            temperature=0.9,
+            max_tokens=777,
+            stop=("END",),
+            reasoning=Reasoning(effort="low"),
+            response_format={"type": "json_object"},
+            extensions={"extra_body": {"reasoning": {"enabled": True}}},
+        ),
+    )
+
+    assert request_options(request) == {
+        "max_tokens": 777,
+        "temperature": 0.9,
+        "stop": ("END",),
+        "response_format": {"type": "json_object"},
+        "reasoning": {"effort": "low"},
+        "extra_body": {"reasoning": {"enabled": True}},
+    }
+
+
+def test_request_options_is_empty_for_plain_request() -> None:
+    request = Request(model="openai/fake", messages=(Message.user("hello"),))
+
+    assert request_options(request) == {}
 
 
 def test_prompt_and_messages_for_string_prompt() -> None:

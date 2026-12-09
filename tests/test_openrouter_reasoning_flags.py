@@ -30,6 +30,7 @@ import pytest
 
 from rlmbenchy.rlm.lm import build_lm
 from rlmbenchy.runtime_config import resolve_openrouter_api_key
+from tests.lm_profile_checks import last_provider_response, runtime_context
 
 API_BASE = "https://openrouter.ai/api/v1"
 MODEL = "openrouter/openai/gpt-oss-20b"
@@ -73,13 +74,8 @@ def _build_lm(**extra_request_kwargs: Any) -> dspy.LM:
 
 
 def _call(lm: dspy.LM) -> dspy.Prediction:
-    with dspy.context(lm=lm):
+    with runtime_context(lm):
         return dspy.Predict(_ReasoningCodeSig)(task=TILING_PROBLEM)
-
-
-def _last_response(lm: dspy.LM) -> Any:
-    assert lm.history, "LM history should contain at least one entry after predict()"
-    return lm.history[-1].get("response")
 
 
 def _extract_message(response: Any) -> Any:
@@ -142,7 +138,7 @@ def test_reasoning_effort_scales_channel_length(
     for effort in ("low", "medium", "high"):
         lm = _build_lm(reasoning_effort=effort)
         _call(lm)
-        lengths[effort] = _reasoning_channel_len(_last_response(lm))
+        lengths[effort] = _reasoning_channel_len(last_provider_response(lm))
 
     with capsys.disabled():
         print("\n=== reasoning_effort -> reasoning channel length (chars) ===")
@@ -175,8 +171,8 @@ def test_reasoning_format_deepseek_is_a_noop_on_openrouter(
     _call(lm_without)
     _call(lm_with)
 
-    resp_without = _last_response(lm_without)
-    resp_with = _last_response(lm_with)
+    resp_without = last_provider_response(lm_without)
+    resp_with = last_provider_response(lm_with)
 
     reasoning_len_without = _reasoning_channel_len(resp_without)
     reasoning_len_with = _reasoning_channel_len(resp_with)
@@ -226,9 +222,9 @@ def test_include_reasoning_false_suppresses_channel(
     _call(lm_false)
     _call(lm_omit)
 
-    len_true = _reasoning_channel_len(_last_response(lm_true))
-    len_false = _reasoning_channel_len(_last_response(lm_false))
-    len_omit = _reasoning_channel_len(_last_response(lm_omit))
+    len_true = _reasoning_channel_len(last_provider_response(lm_true))
+    len_false = _reasoning_channel_len(last_provider_response(lm_false))
+    len_omit = _reasoning_channel_len(last_provider_response(lm_omit))
 
     with capsys.disabled():
         print("\n=== include_reasoning variants (reasoning_effort=high) ===")

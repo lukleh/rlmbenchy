@@ -10,7 +10,7 @@ Use a run profile when you want to bundle:
 - `workload` and `[workload.options]`
 - `task_limit`
 - `adapter_mode` (`auto`, `chat`, `json`, or `xml`; `auto` is ChatAdapter with
-  its JSON fallback)
+  its JSON fallback, while `chat` and `xml` never fall back to JSON)
 - `log_dir`
 
 Keep LM endpoint/model/request settings in `rlmbenchy/resources/lm_profiles/`. Run profiles

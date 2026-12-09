@@ -11,10 +11,13 @@ from collections.abc import Iterator
 from typing import Any
 from urllib.parse import urlparse
 
+import dspy
 import pytest
 
 from rlmbenchy.chatgpt_auth import is_chatgpt_api_base, resolve_chatgpt_auth
+from rlmbenchy.rlm._response_extraction import response_to_dict
 from rlmbenchy.rlm.lm import build_lm
+from rlmbenchy.rlm.runtime import build_adapter
 from rlmbenchy.runtime_config import (
     BUNDLED_LM_PROFILES_DIR,
     load_project_env,
@@ -67,6 +70,19 @@ def assert_profile_request(
 def assert_profile_parses(profile: LMProfile) -> None:
     assert profile.api_base
     assert profile.model
+
+
+def runtime_context(lm: dspy.LM) -> Any:
+    """DSPy settings a task run uses: the LM and the default adapter mode."""
+
+    return dspy.context(lm=lm, adapter=build_adapter("auto"))
+
+
+def last_provider_response(lm: dspy.LM) -> dict[str, Any]:
+    """The provider's own response body for the LM's latest call."""
+
+    assert lm.history, "LM history should contain at least one entry after a call"
+    return response_to_dict(lm.history[-1].get("response"))
 
 
 def _is_loopback_endpoint(api_base: str) -> bool:
@@ -248,10 +264,7 @@ def run_live_profile_smoke(
             LIVE_CALL_HARD_TIMEOUT_S,
             f"live LM profile smoke timed out after {LIVE_CALL_HARD_TIMEOUT_S}s",
         ):
-            outputs = lm(
-                messages=[{"role": "user", "content": SMOKE_PROMPT}],
-                max_tokens=LIVE_CALL_MAX_TOKENS,
-            )
+            outputs = lm(SMOKE_PROMPT, max_tokens=LIVE_CALL_MAX_TOKENS)
     except TimeoutError as exc:
         _emit_live_line(pytest_config, f"[live_llm] fail: {exc}")
         pytest.fail(str(exc))

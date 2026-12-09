@@ -1,12 +1,14 @@
 """Pin model metadata to the snapshots bundled in the installed wheels.
 
 LiteLLM otherwise fetches ``model_prices_and_context_window.json`` from
-GitHub ``main`` at import time, and DSPy does the same for the metadata
-behind ``dspy.LM.supports_reasoning``. Either value could then change without
-any package version bump. Setting ``LITELLM_LOCAL_MODEL_COST_MAP=True`` makes
-both libraries use the data bundled in their wheels, so ``uv.lock`` is the
-single source of truth. DSPy reads its own snapshot and does not consult
-LiteLLM's map, so the overlay below only affects LiteLLM itself.
+GitHub ``main`` at import time, so the value behind
+``dspy.LM.supports_reasoning`` could change without any package version bump:
+on DSPy's LiteLLM engine, which every stock profile uses, that property is
+LiteLLM's ``supports_reasoning(model)``. DSPy keeps its own copy of the same
+file for its native engine, behind the same switch. Setting
+``LITELLM_LOCAL_MODEL_COST_MAP=True`` makes both libraries use the data
+bundled in their wheels, so ``uv.lock`` is the single source of truth. The
+overlay below adds models to LiteLLM's map.
 
 See ``rlmbenchy/resources/lm_profiles/README.md`` → "Model metadata — the
 version pin does not pin the answer" for the full story.

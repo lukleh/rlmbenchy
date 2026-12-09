@@ -265,6 +265,11 @@ Three producers, each at its natural boundary:
 - Summaries, step narratives, and activity rollups are derived in the projection
   layer from child events. Never duplicated into terminal events.
 - Lineage is explicit on every relevant event through `rlmbenchy.*` attributes.
+- `llm.request` records the generation options the call was sent with: the
+  LM's defaults, overridden by the options of that call.
+- Token usage and cost on `llm.response` are those of the call itself. Every
+  candidate of an `n > 1` call is counted, and a call answered from DSPy's
+  cache has no usage and no cost.
 - Raw OTel records remain accessible; viewers project them but never hide them.
 
 ## Projection Layer

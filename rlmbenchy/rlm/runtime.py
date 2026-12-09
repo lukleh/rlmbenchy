@@ -9,6 +9,7 @@ if TYPE_CHECKING:
     from rlmbenchy.logger.rlm_logger import RLMLogger
 
 import dspy
+from dspy.lm15 import Request, Response
 from dspy.primitives.code_interpreter import FinalOutput
 from dspy.utils.callback import ACTIVE_CALL_ID, BaseCallback
 
@@ -34,6 +35,9 @@ from rlmbenchy.rlm._response_extraction import (
 )
 from rlmbenchy.rlm._response_extraction import (
     redact_sensitive as _redact_sensitive,
+)
+from rlmbenchy.rlm._response_extraction import (
+    request_options as _request_options,
 )
 from rlmbenchy.rlm._response_extraction import (
     response_to_dict as _response_to_dict,
@@ -81,7 +85,8 @@ def build_adapter(mode: str | None) -> dspy.Adapter:
     prompt format of a run.
     `chat` forces ChatAdapter without JSON fallback so comparisons stay clean.
     `json` forces JSONAdapter.
-    `xml` forces XMLAdapter, the default adapter of DSPy 3.5.
+    `xml` forces XMLAdapter, the default adapter of DSPy 3.5, also without
+    JSON fallback.
     """
 
     normalized = normalize_adapter_mode(mode)
@@ -90,7 +95,7 @@ def build_adapter(mode: str | None) -> dspy.Adapter:
     if normalized == "chat":
         return dspy.ChatAdapter(use_json_adapter_fallback=False)
     if normalized == "xml":
-        return dspy.XMLAdapter()
+        return dspy.XMLAdapter(use_json_adapter_fallback=False)
     return dspy.JSONAdapter()
 
 
@@ -177,14 +182,22 @@ class LMLoggingCallback(BaseCallback):
         is_sub = self._inside_repl()
         event_prefix = "subllm" if is_sub else "llm"
 
-        prompt, payload_messages = _prompt_and_messages(inputs.get("prompt"))
         request_kwargs = inputs.get("options")
-        if not isinstance(request_kwargs, dict):
-            request_kwargs = {}
+        request_kwargs = (
+            dict(request_kwargs) if isinstance(request_kwargs, dict) else {}
+        )
+        raw_prompt = inputs.get("prompt")
+        if raw_prompt is None:
+            # DSPy also takes the request by keyword: lm(request=...).
+            raw_prompt = request_kwargs.pop("request", None)
+        prompt, payload_messages = _prompt_and_messages(raw_prompt)
         merged_kwargs = {
             **dict(getattr(instance, "kwargs", {}) or {}),
             **request_kwargs,
         }
+        if isinstance(raw_prompt, Request):
+            # An adapter call carries its generation options in the request.
+            merged_kwargs.update(_request_options(raw_prompt))
         safe_kwargs = _redact_sensitive(merged_kwargs)
         prompt_chars = _event_prompt_chars(
             {"prompt": prompt, "messages": payload_messages}
@@ -194,7 +207,6 @@ class LMLoggingCallback(BaseCallback):
             "request_index": self._request_index,
             "started_at": time.perf_counter(),
             "lm": instance,
-            "history_len_before": len(getattr(instance, "history", []) or []),
             "is_sub": is_sub,
             "parent_call_id": parent_call_id,
             "prompt": prompt,
@@ -262,10 +274,7 @@ class LMLoggingCallback(BaseCallback):
         elapsed_ms = (
             int((time.perf_counter() - started_at) * 1000) if started_at else None
         )
-        history_entry = _history_entry_for_logged_call(
-            lm,
-            history_len_before=_safe_optional_int(context.get("history_len_before")),
-        )
+        history_entry = _history_entry_for_logged_call(lm, outputs)
 
         if exception is not None:
             error_data: dict[str, Any] = {
@@ -298,11 +307,13 @@ class LMLoggingCallback(BaseCallback):
             self._emit(error_event)
             return
 
-        response = (
-            history_entry.get("response") if isinstance(history_entry, dict) else None
-        )
+        if isinstance(history_entry, dict):
+            response = history_entry.get("response")
+        else:
+            # Without a history entry a request call still returns its response.
+            response = outputs if isinstance(outputs, Response) else None
         token_usage = extract_usage(response, history_entry)
-        cost_usd = extract_cost(response)
+        cost_usd = extract_cost(response, history_entry)
         response_dict = _response_to_dict(response) if response is not None else {}
         response_preview = extract_preview(response, outputs)
 
