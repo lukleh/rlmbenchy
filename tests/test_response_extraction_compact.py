@@ -10,6 +10,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from dspy.lm15 import Message, Request, Response, TextPart, ThinkingPart, Usage
+
 from rlmbenchy.rlm._response_extraction import (
     extract_cost,
     extract_finish_reason,
@@ -17,6 +19,8 @@ from rlmbenchy.rlm._response_extraction import (
     extract_preview,
     extract_reasoning,
     extract_usage,
+    prompt_and_messages,
+    response_to_dict,
 )
 
 
@@ -219,3 +223,80 @@ def test_extract_message_none_when_no_choices() -> None:
 
 def test_extract_message_none_for_none_response() -> None:
     assert extract_message(None) is None
+
+
+# ---------------------------------------------------------------------------
+# Canonical DSPy requests and responses
+# ---------------------------------------------------------------------------
+
+
+def _canonical_response(provider_data: Any = None) -> Response:
+    return Response(
+        id="resp_1",
+        model="openai/fake",
+        message=Message(
+            role="assistant",
+            parts=(ThinkingPart(text="Add them."), TextPart(text="Final answer: 4.")),
+        ),
+        finish_reason="stop",
+        usage=Usage(input_tokens=42, output_tokens=8),
+        provider_data=provider_data,
+    )
+
+
+def test_canonical_response_without_provider_body_is_fully_extractable() -> None:
+    response = _canonical_response()
+
+    assert extract_usage(response, None) == {
+        "prompt_tokens": 42,
+        "generated_tokens": 8,
+        "total_tokens": 50,
+    }
+    assert extract_finish_reason(response) == "stop"
+    assert extract_preview(response) == "Final answer: 4."
+    assert extract_reasoning(response) == "Add them."
+    assert extract_message(response) == {
+        "role": "assistant",
+        "content": "Final answer: 4.",
+        "reasoning_content": "Add them.",
+    }
+    assert extract_cost(response) is None
+
+
+def test_canonical_response_prefers_provider_body() -> None:
+    response = _canonical_response(_openai_chat_response())
+
+    assert response_to_dict(response) == _openai_chat_response()
+    assert extract_cost(response) == 0.00123
+    assert extract_reasoning(response) is None
+
+
+def test_multi_candidate_history_response_logs_first_candidate() -> None:
+    responses = (_canonical_response(), _canonical_response(_openai_chat_response()))
+
+    assert extract_preview(responses) == "Final answer: 4."
+    assert extract_reasoning(responses) == "Add them."
+
+
+def test_prompt_and_messages_for_string_prompt() -> None:
+    assert prompt_and_messages("hello") == (
+        "hello",
+        [{"role": "user", "content": "hello"}],
+    )
+
+
+def test_prompt_and_messages_for_canonical_request() -> None:
+    request = Request(
+        model="openai/fake",
+        system="Be brief.",
+        messages=(Message.user("hello"), Message.assistant("hi")),
+    )
+
+    assert prompt_and_messages(request) == (
+        None,
+        [
+            {"role": "system", "content": "Be brief."},
+            {"role": "user", "content": "hello"},
+            {"role": "assistant", "content": "hi"},
+        ],
+    )

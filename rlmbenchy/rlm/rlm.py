@@ -37,7 +37,6 @@ from dspy.primitives.code_interpreter import (
 from dspy.primitives.repl_types import REPLHistory
 from dspy.utils.exceptions import AdapterParseError
 
-from rlmbenchy.rlm.reasoning import install_reasoning_native_allowlist_override
 from rlmbenchy.rlm.repl import ReplRuntimeError
 from rlmbenchy.rlm.signatures import RESERVED_RLM_PREDICTION_FIELDS
 from rlmbenchy.rlm.types import StopReason
@@ -286,7 +285,6 @@ class RLM(dspy.Module):
             args={"code": {"type": "string", "desc": "Python code to execute"}},
         )
 
-        install_reasoning_native_allowlist_override()
         self._validate_signature_outputs()
         action_sig, extract_sig = self._build_signatures()
         self.generate_action = dspy.Predict(action_sig)
@@ -527,7 +525,14 @@ class RLM(dspy.Module):
             self.interpreter._register_tools()
 
     def _trajectory_from_history(self, history: REPLHistory) -> list[dict[str, Any]]:
-        return [entry.model_dump() for entry in history]
+        return [
+            {
+                "reasoning": entry.reasoning,
+                "code": entry.code,
+                "output": entry.output,
+            }
+            for entry in history
+        ]
 
     def _set_last_run_telemetry(
         self,

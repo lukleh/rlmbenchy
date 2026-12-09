@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import dspy
 import pytest
-from dspy.adapters.types.reasoning import Reasoning as DspyReasoning
+from dspy.lm15 import Message, Request, Response, Usage
 from dspy.predict.rlm import RLM as OfficialRLM
 from dspy.primitives.code_interpreter import CodeInterpreterError, FinalOutput
 from dspy.primitives.repl_types import REPLHistory
@@ -16,14 +16,16 @@ from dspy.utils.exceptions import AdapterParseError
 
 import rlmbenchy.rlm.rlm as dspy_rlm_module
 from rlmbenchy.logger import RLMLogger
+from rlmbenchy.logger.otel import domain_events_from_otel_records
 from rlmbenchy.rlm.executor import run_task
-from rlmbenchy.rlm.reasoning import install_reasoning_native_allowlist_override
+from rlmbenchy.rlm.lm import build_lm
 from rlmbenchy.rlm.repl import (
     LocalProcessReplRuntime,
     ReplExecutionTimeoutError,
     ReplRuntimeError,
 )
 from rlmbenchy.rlm.rlm import RLM, RLMRunTelemetry
+from rlmbenchy.rlm.runtime import build_adapter
 from rlmbenchy.rlm.types import RLMRunConfig, StopReason
 
 
@@ -123,23 +125,6 @@ class _PredictorSequence:
         return prediction
 
 
-class _DeleteTrackingSignature:
-    def __init__(self) -> None:
-        self.deleted_fields: list[str] = []
-
-    def delete(self, field_name: str) -> _DeleteTrackingSignature:
-        self.deleted_fields.append(field_name)
-        return self
-
-
-class _ReasoningLM:
-    def __init__(self, model: str, kwargs: dict[str, object] | None = None) -> None:
-        self.model = model
-        self.kwargs = dict(kwargs or {})
-        self.model_type = "chat"
-        self.supports_reasoning = True
-
-
 class _ExecuteInterpreter:
     def __init__(self, outcomes: list[object]) -> None:
         self._outcomes = list(outcomes)
@@ -210,20 +195,6 @@ class _NoopRuntime:
         pass
 
 
-class _FakeLMResponse:
-    def __init__(
-        self,
-        *,
-        text: str,
-        usage: dict[str, int],
-        model: str = "fake-response-model",
-    ) -> None:
-        self.choices = [SimpleNamespace(message=SimpleNamespace(content=text))]
-        self.usage = usage
-        self.model = model
-        self._hidden_params: dict[str, object] = {}
-
-
 class _LMCallbackRecorder(BaseCallback):
     def __init__(self) -> None:
         self.starts: list[dict[str, object]] = []
@@ -264,22 +235,20 @@ class _StepObserverRecorder:
         )
 
 
-class _CallbackLM(dspy.LM):
-    def __init__(self, *, callbacks: list[BaseCallback]) -> None:
-        super().__init__("openai/fake-model", callbacks=callbacks)
-        self.forward_calls: list[dict[str, object]] = []
+class _EchoEngine:
+    """DSPy engine that answers from the last user message without any I/O."""
 
-    def forward(self, prompt=None, messages=None, **kwargs):
-        self.forward_calls.append(
-            {
-                "prompt": prompt,
-                "messages": messages,
-                "kwargs": dict(kwargs),
-            }
-        )
-        return _FakeLMResponse(
-            text=f"analysis:{prompt}",
-            usage={"prompt_tokens": 11, "completion_tokens": 7},
+    def __init__(self) -> None:
+        self.requests: list[Request] = []
+
+    def complete(self, request: Request) -> Response:
+        self.requests.append(request)
+        return Response(
+            id=None,
+            model=request.model,
+            message=Message.assistant(f"analysis:{request.messages[-1].text}"),
+            finish_reason="stop",
+            usage=Usage(input_tokens=11, output_tokens=7),
         )
 
 
@@ -351,9 +320,10 @@ def test_action_signature_uses_variables_info_pattern() -> None:
     assert our_sig.output_fields["reasoning"].annotation is dspy.Reasoning
     assert our_sig.output_fields["code"].annotation is str
 
-    # DSPy's official RLM also uses variables_info.
+    # DSPy's official RLM also uses variables_info; it carries the REPL
+    # transcript as a structured `history` input instead of `repl_history`.
     assert "variables_info" in official_sig.input_fields
-    assert "repl_history" in official_sig.input_fields
+    assert "history" in official_sig.input_fields
     assert "task" not in official_sig.input_fields  # user fields are NOT in action sig
 
     # Both use SUBMIT as the structured termination keyword.
@@ -430,21 +400,17 @@ def test_llm_query_uses_public_lm_call_path_and_preserves_callbacks(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     callback = _LMCallbackRecorder()
-    lm = _CallbackLM(callbacks=[callback])
+    engine = _EchoEngine()
+    lm = dspy.LM("openai/fake-model", engine=engine, callbacks=[callback], cache=False)
     monkeypatch.setattr(dspy.settings, "lm", lm, raising=False)
 
     rlm = RLM(_Signature, interpreter=_DummyInterpreter(running=False))  # type: ignore[arg-type]
     text = rlm._llm_query_tool("hello")
 
     assert text == "analysis:hello"
-    assert lm.forward_calls == [
-        {
-            "prompt": "hello",
-            "messages": None,
-            "kwargs": {},
-        }
-    ]
-    assert callback.starts == [{"prompt": "hello", "messages": None, "kwargs": {}}]
+    assert [request.messages[-1].text for request in engine.requests] == ["hello"]
+    assert [start["prompt"] for start in callback.starts] == ["hello"]
+    assert [start["options"] for start in callback.starts] == [{}]
     assert callback.ends == [["analysis:hello"]]
 
 
@@ -1010,6 +976,21 @@ def test_run_task_preserves_last_run_telemetry_when_rlm_raises(tmp_path) -> None
     assert Path(logger.log_file_path).exists()
 
 
+def test_build_adapter_always_sets_an_explicit_adapter() -> None:
+    """No mode leaves the choice to DSPy's own default adapter, so a DSPy
+    upgrade cannot change the prompt format of a run."""
+    auto = build_adapter("auto")
+    chat = build_adapter("chat")
+
+    assert type(auto) is dspy.ChatAdapter
+    assert auto.use_json_adapter_fallback is True
+    assert type(chat) is dspy.ChatAdapter
+    assert chat.use_json_adapter_fallback is False
+    assert type(build_adapter("json")) is dspy.JSONAdapter
+    assert type(build_adapter("xml")) is dspy.XMLAdapter
+    assert type(build_adapter(None)) is dspy.ChatAdapter
+
+
 def test_run_task_scopes_lm_and_adapter_settings(tmp_path) -> None:
     outer_lm = object()
     built_lm = object()
@@ -1058,6 +1039,81 @@ def test_run_task_scopes_lm_and_adapter_settings(tmp_path) -> None:
     assert task_run.status == "success"
     assert seen["lm"] is built_lm
     assert isinstance(seen["adapter"], dspy.JSONAdapter)
+
+
+class _ScriptedEngine:
+    """DSPy engine that replays canned completions, without any I/O."""
+
+    def __init__(self, completions: list[str]) -> None:
+        self._completions = list(completions)
+        self.requests: list[Request] = []
+
+    def complete(self, request: Request) -> Response:
+        self.requests.append(request)
+        return Response(
+            id=None,
+            model=request.model,
+            message=Message.assistant(self._completions.pop(0)),
+            finish_reason="stop",
+            usage=Usage(input_tokens=30, output_tokens=10),
+        )
+
+
+@pytest.mark.parametrize("adapter_mode", ["auto", "chat"])
+def test_run_task_drives_real_dspy_lm_adapter_and_repl(
+    tmp_path, adapter_mode: str
+) -> None:
+    """End to end through DSPy itself: adapter formatting and parsing, the LM
+    call path with callbacks, the REPL worker, and the telemetry log."""
+    engine = _ScriptedEngine(
+        [
+            (
+                "[[ ## reasoning ## ]]\nInspect the task first.\n\n"
+                "[[ ## code ## ]]\n```python\nprint(len(task))\n```\n\n"
+                "[[ ## completed ## ]]"
+            ),
+            (
+                "[[ ## reasoning ## ]]\nNow answer.\n\n"
+                "[[ ## code ## ]]\n```python\nSUBMIT(answer='four')\n```\n\n"
+                "[[ ## completed ## ]]"
+            ),
+        ]
+    )
+    events: list[dict[str, object]] = []
+
+    task_run, _logger = run_task(
+        signature=_Signature,
+        run_config=RLMRunConfig(
+            api_base="https://example.invalid/v1",
+            model="openai/fake-model",
+            api_key="test-key",
+            adapter_mode=adapter_mode,
+        ),
+        task_inputs={"task": "demo task"},
+        logger=RLMLogger(log_dir=tmp_path, on_event=events.append),
+        runtime=LocalProcessReplRuntime(),
+        build_lm_fn=lambda **kwargs: dspy.LM(
+            "openai/fake-model", engine=engine, cache=False
+        ),
+    )
+
+    assert task_run.status == "success"
+    assert task_run.final_outputs == {"answer": "four"}
+    assert len(engine.requests) == 2
+    # The second prompt carries the first step's code and its REPL output.
+    second_prompt = engine.requests[1].messages[-1].text
+    assert "print(len(task))" in second_prompt
+    assert "9" in second_prompt
+
+    domain_events = domain_events_from_otel_records(events)
+    requests = [e for e in domain_events if e.get("event_type") == "llm.request"]
+    responses = [e for e in domain_events if e.get("event_type") == "llm.response"]
+    assert len(requests) == len(responses) == 2
+    assert [m["role"] for m in requests[0]["data"]["messages"]] == ["system", "user"]
+    assert responses[0]["stats"]["prompt_tokens"] == 30
+    assert responses[0]["stats"]["generated_tokens"] == 10
+    assert responses[1]["data"]["finish_reason"] == "stop"
+    assert "SUBMIT(answer='four')" in responses[1]["data"]["response_text"]
 
 
 def test_forward_recovers_from_generic_interpreter_exception() -> None:
@@ -1152,102 +1208,23 @@ def test_forward_recovers_from_invalid_fenced_code_block() -> None:
     assert _telemetry(rlm).final_outputs == _answer_outputs("ok")
 
 
-def test_init_installs_reasoning_override(monkeypatch) -> None:
-    calls = 0
-
-    def _fake_install() -> None:
-        nonlocal calls
-        calls += 1
-
-    monkeypatch.setattr(
-        "rlmbenchy.rlm.rlm.install_reasoning_native_allowlist_override",
-        _fake_install,
-    )
-
-    RLM(_Signature, interpreter=_DummyInterpreter(running=False))  # type: ignore[arg-type]
-
-    assert calls == 1
-
-
-def test_litellm_reports_previously_allowlisted_models_as_reasoning_capable() -> None:
-    """Q3a depends on LiteLLM's upstream metadata reporting these four
-    OpenRouter models as reasoning-capable. If that regresses, profiles
-    silently stop emitting native reasoning. Guard it here."""
-
-    from litellm.utils import supports_reasoning
-
-    for model in (
+@pytest.mark.parametrize(
+    "model",
+    [
         "openrouter/openai/gpt-oss-20b",
         "openrouter/openai/gpt-oss-120b",
         "openrouter/qwen/qwen3.5-27b",
         "openrouter/qwen/qwen3.5-35b-a3b",
-    ):
-        assert supports_reasoning(model) is True, model
+    ],
+)
+def test_built_lm_reports_reasoning_models_as_reasoning_capable(model: str) -> None:
+    """These profiles rely on DSPy's native reasoning path. DSPy decides that
+    from its bundled model metadata; if a model drops out of it, the profile
+    silently stops emitting native reasoning. Guard it here."""
 
+    lm = build_lm(api_base="https://openrouter.ai/api/v1", model=model, api_key="")
 
-def test_reasoning_override_delegates_previously_allowlisted_models() -> None:
-    """gpt-oss / qwen3.5 models used to be hardcoded in an allowlist because
-    LiteLLM lacked reasoning metadata for them. Now that LiteLLM reports
-    them as reasoning-capable, our patch only holds back the ChatGPT
-    Responses transport — everything else runs through upstream DSPy."""
-
-    install_reasoning_native_allowlist_override()
-    signature = _DeleteTrackingSignature()
-    lm = _ReasoningLM("openrouter/openai/gpt-oss-120b")
-    lm_kwargs: dict[str, object] = {}
-
-    result = DspyReasoning.adapt_to_native_lm_feature(
-        signature,
-        "reasoning",
-        lm,
-        lm_kwargs,
-    )
-
-    assert result is signature
-    assert signature.deleted_fields == ["reasoning"]
-    assert lm_kwargs["reasoning_effort"] == "low"
-
-
-def test_reasoning_override_preserves_fallback_for_non_allowlisted_models() -> None:
-    install_reasoning_native_allowlist_override()
-    signature = _DeleteTrackingSignature()
-    lm = _ReasoningLM("openrouter/openai/gpt-4o")
-    lm_kwargs: dict[str, object] = {}
-
-    result = DspyReasoning.adapt_to_native_lm_feature(
-        signature,
-        "reasoning",
-        lm,
-        lm_kwargs,
-    )
-
-    assert result is signature
-    assert signature.deleted_fields == ["reasoning"]
-    assert lm_kwargs["reasoning_effort"] == "low"
-
-
-def test_reasoning_override_preserves_explicit_field_for_chatgpt_responses_transport() -> (
-    None
-):
-    install_reasoning_native_allowlist_override()
-    signature = _DeleteTrackingSignature()
-    lm = _ReasoningLM(
-        "openai/gpt-5.6-terra",
-        kwargs={"api_base": "https://chatgpt.com/backend-api/codex"},
-    )
-    lm.model_type = "responses"
-    lm_kwargs: dict[str, object] = {}
-
-    result = DspyReasoning.adapt_to_native_lm_feature(
-        signature,
-        "reasoning",
-        lm,
-        lm_kwargs,
-    )
-
-    assert result is signature
-    assert signature.deleted_fields == []
-    assert "reasoning_effort" not in lm_kwargs
+    assert lm.supports_reasoning is True
 
 
 def test_repl_worker_reports_parse_error_for_invalid_json() -> None:

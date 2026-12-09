@@ -15,6 +15,9 @@ from __future__ import annotations
 
 from typing import Any
 
+import dspy
+from dspy.lm15 import Message, Request, Response, TextPart, ThinkingPart, Usage
+
 from rlmbenchy.logger.otel import domain_events_from_otel_records
 from rlmbenchy.logger.rlm_logger import RLMLogger
 from rlmbenchy.rlm.runtime import LMLoggingCallback
@@ -27,6 +30,34 @@ class _FakeLM:
         self.model = model
         self.kwargs: dict[str, Any] = {}
         self.history = history
+
+
+def _lm_inputs(text: str, options: dict[str, Any] | None = None) -> dict[str, Any]:
+    """The inputs DSPy passes to `on_lm_start` for an adapter-driven call."""
+    return {
+        "prompt": Request(model="openai/fake", messages=(Message.user(text),)),
+        "options": dict(options or {}),
+        "cache": None,
+        "rollout_id": None,
+    }
+
+
+class _ScriptedEngine:
+    """DSPy engine that returns one canned canonical response, without I/O."""
+
+    def __init__(self, response_parts: tuple[Any, ...], provider_data: Any = None):
+        self._parts = response_parts
+        self._provider_data = provider_data
+
+    def complete(self, request: Request) -> Response:
+        return Response(
+            id="resp_1",
+            model=request.model,
+            message=Message(role="assistant", parts=self._parts),
+            finish_reason="stop",
+            usage=Usage(input_tokens=13, output_tokens=5),
+            provider_data=self._provider_data,
+        )
 
 
 def _capture_events(tmp_path) -> tuple[RLMLogger, list[dict[str, Any]]]:
@@ -77,11 +108,7 @@ def test_callback_emits_llm_request_with_expected_buckets(tmp_path) -> None:
     callback.on_lm_start(
         "call_req",
         fake_lm,
-        {
-            "prompt": None,
-            "messages": [{"role": "user", "content": "solve: 2+2"}],
-            "kwargs": {"temperature": 0.0},
-        },
+        _lm_inputs("solve: 2+2", {"temperature": 0.0}),
     )
 
     request = _find(events, "llm.request")
@@ -107,11 +134,7 @@ def test_callback_emits_llm_response_with_telemetry_contract_keys(tmp_path) -> N
     callback.on_lm_start(
         "call_1",
         fake_lm,
-        {
-            "prompt": None,
-            "messages": [{"role": "user", "content": "solve: 2+2"}],
-            "kwargs": {},
-        },
+        _lm_inputs("solve: 2+2"),
     )
 
     # Simulate DSPy appending the response to the LM history after the call.
@@ -161,7 +184,7 @@ def test_callback_response_preview_falls_back_to_dspy_outputs(tmp_path) -> None:
     callback.on_lm_start(
         "call_fallback",
         fake_lm,
-        {"prompt": None, "messages": [{"role": "user", "content": "hi"}], "kwargs": {}},
+        _lm_inputs("hi"),
     )
     # Response with no choices/output arrays — preview extractor yields "".
     fake_lm.history.append(
@@ -187,7 +210,7 @@ def test_callback_emits_llm_error_on_exception(tmp_path) -> None:
     callback.on_lm_start(
         "call_err",
         fake_lm,
-        {"prompt": None, "messages": [{"role": "user", "content": "x"}], "kwargs": {}},
+        _lm_inputs("x"),
     )
     callback.on_lm_end("call_err", outputs=None, exception=RuntimeError("boom"))
 
@@ -212,7 +235,7 @@ def test_callback_usage_from_history_entry_usage_field(tmp_path) -> None:
     callback.on_lm_start(
         "call_hist",
         fake_lm,
-        {"prompt": None, "messages": [{"role": "user", "content": "x"}], "kwargs": {}},
+        _lm_inputs("x"),
     )
     # Response has no usage; history entry has usage alongside response.
     fake_lm.history.append(
@@ -230,3 +253,92 @@ def test_callback_usage_from_history_entry_usage_field(tmp_path) -> None:
     assert response["stats"]["prompt_tokens"] == 7
     assert response["stats"]["generated_tokens"] == 2
     assert response["stats"]["total_tokens"] == 9
+
+
+class _Answer(dspy.Signature):
+    """Answer the question."""
+
+    question: str = dspy.InputField()
+    answer: str = dspy.OutputField()
+
+
+def test_callback_logs_adapter_call_through_real_dspy_lm(tmp_path) -> None:
+    """Drive the callback through DSPy itself, so the request and response
+    shapes are the ones DSPy really produces rather than hand-built stand-ins."""
+    logger, events = _capture_events(tmp_path)
+    callback = LMLoggingCallback(logger=logger)
+    engine = _ScriptedEngine(
+        (
+            ThinkingPart(text="Add the numbers."),
+            TextPart(text="[[ ## answer ## ]]\n4\n\n[[ ## completed ## ]]"),
+        )
+    )
+    lm = dspy.LM("openai/fake", engine=engine, cache=False, top_k=20)
+
+    with dspy.context(
+        lm=lm,
+        adapter=dspy.ChatAdapter(use_json_adapter_fallback=False),
+        callbacks=[callback],
+    ):
+        prediction = dspy.Predict(_Answer)(question="solve: 2+2")
+
+    assert prediction.answer == "4"
+
+    request = _find(events, "llm.request")
+    messages = request["data"]["messages"]
+    assert [message["role"] for message in messages] == ["system", "user"]
+    assert "solve: 2+2" in messages[1]["content"]
+    assert request["data"]["prompt"] is None
+    assert request["data"]["request_kwargs"]["top_k"] == 20
+    assert request["data"]["provider_request"]["messages"] == messages
+    assert request["stats"]["prompt_chars"] == sum(
+        len(message["content"]) for message in messages
+    )
+
+    response = _find(events, "llm.response")
+    data = response["data"]
+    assert data["response_text"].startswith("[[ ## answer ## ]]")
+    assert data["response_message"]["role"] == "assistant"
+    assert data["reasoning_text"] == "Add the numbers."
+    assert data["finish_reason"] == "stop"
+    assert response["stats"]["prompt_tokens"] == 13
+    assert response["stats"]["generated_tokens"] == 5
+    assert response["stats"]["total_tokens"] == 18
+    assert response["summary"]["usage"]["total_tokens"] == 18
+
+
+def test_callback_logs_provider_body_of_real_dspy_response(tmp_path) -> None:
+    """A canonical response carries the provider's own body; the log keeps it
+    and reads provider-reported cost and finish status from it."""
+    logger, events = _capture_events(tmp_path)
+    callback = LMLoggingCallback(logger=logger)
+    provider_body = {
+        "id": "chatcmpl_1",
+        "choices": [
+            {
+                "finish_reason": "length",
+                "message": {"role": "assistant", "content": "4"},
+            }
+        ],
+        "usage": {
+            "prompt_tokens": 21,
+            "completion_tokens": 2,
+            "total_tokens": 23,
+            "cost": 0.00042,
+        },
+    }
+    engine = _ScriptedEngine((TextPart(text="4"),), provider_data=provider_body)
+    lm = dspy.LM("openai/fake", engine=engine, cache=False, callbacks=[callback])
+
+    outputs = lm("solve: 2+2")
+
+    assert outputs == ["4"]
+    request = _find(events, "llm.request")
+    assert request["data"]["prompt"] == "solve: 2+2"
+    assert request["data"]["messages"] == [{"role": "user", "content": "solve: 2+2"}]
+    response = _find(events, "llm.response")
+    assert response["data"]["provider_response"] == provider_body
+    assert response["data"]["finish_reason"] == "length"
+    assert response["stats"]["prompt_tokens"] == 21
+    assert response["stats"]["generated_tokens"] == 2
+    assert response["stats"]["cost_usd"] == round(0.00042, 8)

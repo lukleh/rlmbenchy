@@ -13,38 +13,42 @@ decisions made per-file without the bigger picture.
 
 ## Current DSPy Surface
 
-Where DSPy appears today (paths at time of writing):
+Where DSPy appears today (updated for DSPy 3.5.0):
 
 - `rlmbenchy/rlm/rlm.py` — `class RLM(dspy.Module)`; uses
   `dspy.Signature`, `dspy.Tool`, and DSPy's REPL primitives
-  (`CodeInterpreter`, `FinalOutput`, `REPLHistory`, `REPLVariable`).
+  (`CodeInterpreter`, `FinalOutput`, `REPLHistory`). This is our own loop,
+  not `dspy.RLM`; upstream's module has since moved to `dspy.History`.
 - `rlmbenchy/rlm/signatures.py` — builds signatures dynamically via
   `dspy.make_signature`, `dspy.InputField`, `dspy.OutputField`.
-- `rlmbenchy/rlm/lm.py` — subclasses `dspy.LM` with
-  `ChatGPTResponsesLM` for the ChatGPT Responses transport; `build_lm()`
-  returns `dspy.LM` instances.
-- `rlmbenchy/rlm/runtime.py` — `build_adapter()` returns
-  `dspy.ChatAdapter` or `dspy.JSONAdapter`; `LMLoggingCallback` implements
-  `dspy.utils.callback.BaseCallback`.
+- `rlmbenchy/rlm/lm.py` — `build_lm()` returns `dspy.LM` instances. Stock
+  transports name DSPy's LiteLLM engine explicitly (`engine="litellm"`).
+  The ChatGPT Responses transport is `ChatGPTResponsesEngine`, a custom
+  DSPy engine (`complete(Request) -> Response`) passed as `engine=`.
+- `rlmbenchy/rlm/runtime.py` — `build_adapter()` always returns an explicit
+  `dspy.ChatAdapter`, `dspy.JSONAdapter`, or `dspy.XMLAdapter`;
+  `LMLoggingCallback` implements `dspy.utils.callback.BaseCallback`.
+- `rlmbenchy/rlm/_response_extraction.py` — reads DSPy's canonical
+  `dspy.lm15` `Request` and `Response` objects for the telemetry log.
 - `rlmbenchy/rlm/executor.py` — wraps callables as `dspy.Tool` and
   consumes `dspy.Prediction`.
-- `rlmbenchy/rlm/reasoning.py` — one monkey-patch on
-  `dspy.adapters.types.reasoning.Reasoning.adapt_to_native_lm_feature`.
-  The patch exists because the ChatGPT Responses transport is not in
-  LiteLLM's `model_cost` map, so DSPy's default "does this model support
-  native reasoning?" check returns `False` even though the endpoint does
-  surface reasoning. The patch forces the reasoning field to remain in
-  the signature for that one transport.
+
+There is no monkey-patch on DSPy any more. The ChatGPT transport keeps the
+explicit `reasoning` field in the signature by declaring
+`supports_reasoning = False` on its engine, which is the capability hint
+`dspy.Reasoning.adapt_to_native_lm_feature` reads.
 
 ## What We Actually Use
 
 - **Used**: `dspy.Module` (base class for `RLM`), `dspy.Signature`
-  (+builder), `dspy.LM` (+subclass for ChatGPT Responses), `dspy.Tool`,
-  `dspy.Prediction`, `dspy.ChatAdapter`, `dspy.JSONAdapter`,
-  `BaseCallback` (for logging), `CodeInterpreter` / `FinalOutput` /
-  `REPLHistory` / `REPLVariable` (REPL primitives).
-- **Not used**: `dspy.ChainOfThought`, `dspy.Predict`,
-  optimizers/teleprompters, DSPy's evaluate framework, DSPy's assertions.
+  (+builder), `dspy.LM` (+custom engine for ChatGPT Responses),
+  `dspy.Tool`, `dspy.Predict`, `dspy.Prediction`, `dspy.ChatAdapter`,
+  `dspy.JSONAdapter`, `dspy.XMLAdapter`, `BaseCallback` (for logging),
+  `CodeInterpreter` / `FinalOutput` / `REPLHistory` (REPL primitives),
+  `dspy.lm15` request/response types.
+- **Not used**: `dspy.RLM`, `dspy.ChainOfThought`, `dspy.ReAct`,
+  optimizers/teleprompters, DSPy's evaluate framework, DSPy's native lm15
+  engine (`engine="auto"` / `"lm15"`).
 
 ## What DSPy Gives Us Cheaply
 
@@ -62,18 +66,25 @@ Where DSPy appears today (paths at time of writing):
 
 ## What We Pay
 
-- Version pin at `dspy==3.2.1` — any DSPy bump must be treated as a
-  surface-area review.
-- One monkey-patch (`reasoning.py`). Tight coupling to DSPy's internal
-  `Reasoning.adapt_to_native_lm_feature` classmethod. If DSPy refactors
-  that method, our patch silently breaks (reasoning field may disappear
-  from prompts on ChatGPT Responses runs).
+- Version pin at `dspy[litellm]==3.5.0` — any DSPy bump must be treated as
+  a surface-area review. The 3.2.1 → 3.5.0 bump replaced the LM extension
+  point (`forward()` overrides became engines), the callback inputs, and
+  the history entries, and most of it did not fail loudly.
+- Two imports from DSPy modules that are not part of its documented API,
+  both in `rlmbenchy/rlm/lm.py`: `dspy.clients.lm15_boundary`
+  (`request_kwargs`, `response_value`) and
+  `dspy.clients.engines.litellm_errors`. They are the conversions DSPy's own
+  LiteLLM engine uses, and `ChatGPTResponsesEngine` needs the same ones.
+  `tests/test_dspy_lm_auth.py` exercises them end to end.
 - Signature-builder ceremony: callers use `build_task_signature()` which
   returns a `type[dspy.Signature]`; DSPy types leak into
   `build_lm()`'s return type and `RLM`'s public surface. Library users
   see DSPy classes.
 - Debugging signature/adapter behavior means reading DSPy source, not
   our own code.
+- Choices DSPy would otherwise make for us are pinned in our code so that
+  an upgrade cannot change a run silently: the engine (`litellm`), the
+  API family (`model_type`), and the adapter.
 
 ## Options Considered
 
@@ -115,9 +126,9 @@ Reasons:
    re-creating it is pure cost.
 2. Response caching and retry behavior come free. We have no cached
    reason to regret them.
-3. The monkey-patch is a single point of coupling, not a distributed
-   problem. If DSPy breaks it, we'll know immediately (reasoning stops
-   surfacing on ChatGPT Responses runs) and the fix is localized.
+3. The ChatGPT transport is a single point of coupling, not a distributed
+   problem. Since DSPy 3.5 it is a custom engine behind DSPy's documented
+   engine interface instead of a monkey-patch and `forward()` override.
 4. Phases 1–6 of the simplification plan already deliver the bulk of
    the accidental-complexity reduction. The DSPy surface is real
    complexity, but it earns its keep.
@@ -126,8 +137,8 @@ Reasons:
 
 Come back to this decision if any of these happen:
 
-- DSPy refactors `Reasoning.adapt_to_native_lm_feature` and our
-  monkey-patch breaks twice in a single quarter.
+- DSPy changes its engine interface or the `dspy.clients` conversions
+  `ChatGPTResponsesEngine` relies on twice in a single quarter.
 - A DSPy dependency upgrade becomes blocking (transitive conflicts
   with another critical library).
 - We need a feature DSPy actively resists (e.g. a new transport shape

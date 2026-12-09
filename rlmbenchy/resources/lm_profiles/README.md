@@ -32,7 +32,7 @@ Profile schema:
 
 - `[lm].api_base` and `[lm].model` select the provider endpoint and model ID.
 - `[lm].transport` is optional. Use `chatgpt_responses` when a profile should
-  force the `ChatGPTResponsesLM` wrapper instead of relying on API-base
+  force the `ChatGPTResponsesEngine` transport instead of relying on API-base
   autodetection. Omit it or set `auto` to keep the existing heuristics.
 - `[lm].api_key` or `[lm].api_key_env` are optional for providers that need an
   explicit API key.
@@ -260,61 +260,65 @@ normalizes the resulting `message.reasoning_content` into its own
 through OpenRouter and would only expand the `supported_params.ignore` list
 for no gain.
 
-LiteLLM `supports_reasoning()` — the version pin does not pin the answer:
+Model metadata — the version pin does not pin the answer:
 
 `dspy.Reasoning.adapt_to_native_lm_feature` gates native-reasoning
 signature rewriting on `lm.supports_reasoning`. For DSPy's stock `dspy.LM`,
-that property delegates to LiteLLM's `supports_reasoning(model)`. That value
-reads from `litellm.model_cost`, which is built **at import time** from a
-JSON file LiteLLM fetches live from GitHub `main`:
+that property reads DSPy's own model metadata: a snapshot of LiteLLM's
+`model_prices_and_context_window.json` bundled in the DSPy wheel
+(`dspy/clients/model_metadata/`). Unless told otherwise, DSPy first tries a
+newer copy of that file from GitHub `main`:
 
     https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json
 
-If the fetch fails or `LITELLM_LOCAL_MODEL_COST_MAP=True` is set, LiteLLM
-falls back to the `model_prices_and_context_window_backup.json` bundled in
-the installed wheel (see
-`litellm/litellm_core_utils/get_model_cost_map.py`).
+LiteLLM does the same for its own `litellm.model_cost`. If the fetch fails
+or `LITELLM_LOCAL_MODEL_COST_MAP=True` is set, each library uses the copy
+bundled in its installed wheel.
 
 Consequences worth knowing before you debug "why did reasoning suddenly
 start/stop working":
 
-- Pinning `litellm==X` in `uv.lock` does **not** pin `supports_reasoning()`
-  behavior on its own. Two machines on identical locks can disagree if
-  GitHub `main` drifted between their process starts.
-- We previously kept a local model allowlist in `rlmbenchy/rlm/reasoning.py`
-  because certain models returned `False`. The allowlist was removed in
-  commit `d48ebe9` ("Drop reasoning allowlist: migrate profiles to
-  reasoning_effort") — but the trigger was not a LiteLLM release, it was
-  the GitHub-`main` JSON silently gaining `"supports_reasoning": true`
-  entries. Do not re-investigate this: the library version never moved.
+- Pinning `dspy` and `litellm` in `uv.lock` does **not** pin
+  `supports_reasoning` on its own. Two machines on identical locks can
+  disagree if GitHub `main` drifted between their process starts.
+- `dspy.LM.supports_reasoning` follows the DSPy snapshot, not LiteLLM's map.
+  `litellm.register_model(...)` does not change it.
+- We previously kept a local model allowlist because certain models
+  returned `False`. The allowlist was removed in commit `d48ebe9` ("Drop
+  reasoning allowlist: migrate profiles to reasoning_effort") — but the
+  trigger was not a library release, it was the GitHub-`main` JSON silently
+  gaining `"supports_reasoning": true` entries. Do not re-investigate this:
+  the library version never moved.
 
 How this repo handles it (current state):
 
-1. `litellm` is pinned in `pyproject.toml` (currently `==1.86.1`), where
-   the bundled backup JSON already lists the four models previously in the
+1. `dspy` and `litellm` are pinned in `pyproject.toml`. The snapshot
+   bundled with the pinned DSPy lists the four models previously in the
    allowlist (`openrouter/openai/gpt-oss-20b`, `…/gpt-oss-120b`,
    `openrouter/qwen/qwen3.5-27b`, `…/qwen3.5-35b-a3b`) with
    `"supports_reasoning": true`.
-2. `LITELLM_LOCAL_MODEL_COST_MAP=True` is set before LiteLLM is imported
-   by two bootstrap hooks:
+2. `LITELLM_LOCAL_MODEL_COST_MAP=True` is set before LiteLLM or DSPy is
+   imported by two bootstrap hooks:
    - `rlmbenchy/_litellm_bootstrap.py`, imported at the top of
      `rlmbenchy/__init__.py` (covers CLI and library imports).
    - Repo-root `conftest.py` (covers `pytest` runs).
    Both use `os.environ.setdefault`, so an explicit override at the shell
    still wins.
-3. `tests/test_litellm_model_cost_offline.py` asserts the env var is on
-   and pins `supports_reasoning(model) is True` for the required local-map
-   models. If a future `litellm` bump regresses either, this test fails
-   before the change lands.
+3. `tests/test_rlm_runtime.py` pins `build_lm(...).supports_reasoning is
+   True` for the four models through DSPy, and
+   `tests/test_litellm_model_cost_offline.py` asserts the env var is on and
+   pins LiteLLM's own map. If a future `dspy` or `litellm` bump regresses
+   either, these tests fail before the change lands.
 4. `rlmbenchy/_litellm_bootstrap.py` overlays `gpt-5.5` and the GPT-5.6
-   Sol/Terra/Luna family into the pinned local model map because the pinned
-   LiteLLM data predates those models. This keeps provider routing, native
-   streaming detection, and reasoning detection deterministic without
-   allowing LiteLLM to fetch GitHub `main` at import time.
+   Sol/Terra/Luna family into LiteLLM's pinned local model map because the
+   pinned LiteLLM data predates those models. This keeps LiteLLM's provider
+   routing and native streaming detection deterministic. It does not feed
+   DSPy: the ChatGPT transport is a custom DSPy engine
+   (`ChatGPTResponsesEngine`) that declares its own capabilities.
 
-Known gaps (models reasoning-enabled in the profile but **not** in the
-bundled JSON of `litellm==1.86.1`, so `supports_reasoning(...)` returns
-`False` under `LITELLM_LOCAL_MODEL_COST_MAP=True`):
+Known gaps (models reasoning-enabled in the profile but **not** marked
+reasoning-capable in the bundled DSPy snapshot, so `supports_reasoning`
+returns `False` under `LITELLM_LOCAL_MODEL_COST_MAP=True`):
 
 - `openrouter/google/gemma-4-31b-it`
 - `openrouter/google/gemma-4-26b-a4b-it`
@@ -322,18 +326,14 @@ bundled JSON of `litellm==1.86.1`, so `supports_reasoning(...)` returns
 
 Effect: DSPy keeps an explicit `reasoning` output field in the prompt for
 these three profiles instead of deleting it. The model still emits
-reasoning via OpenRouter's `reasoning = { enabled = true }` flag — the
+reasoning via the profile's `reasoning = { enabled = true }` setting — the
 behavior is just slightly less optimal than for the bundled models.
 
-Fix options, in order of preference:
+Fix: wait for (or contribute) these entries upstream and bump `dspy`.
+Extend the parametrize list in `tests/test_rlm_runtime.py` at the same time
+so the fix is pinned.
 
-1. Wait for (or contribute) these entries upstream and bump `litellm`
-   again. Extend `tests/test_litellm_model_cost_offline.py`'s parametrize
-   list at the same time so the fix is pinned.
-2. Call `litellm.register_model({...})` for the three models from the
-   bootstrap. Lowest-friction local solution; write it so the test above
-   picks them up too.
-
-Do **not** reintroduce the `rlmbenchy/rlm/reasoning.py` model allowlist —
-that is the historical wrong abstraction. The ChatGPT Responses transport
-branch in that file is the only override that still has a reason to exist.
+Do **not** reintroduce a local model allowlist or a patch on
+`dspy.Reasoning` — that is the historical wrong abstraction. The ChatGPT
+Responses transport keeps its explicit `reasoning` field by declaring
+`supports_reasoning = False` on its engine.

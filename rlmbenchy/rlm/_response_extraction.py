@@ -3,13 +3,20 @@
 These utilities normalise heterogeneous provider response formats (OpenAI,
 ChatGPT Responses API, LiteLLM, etc.) into consistent dicts consumed by
 :class:`LMLoggingCallback`.  Nothing here is part of the public API.
+
+DSPy hands callbacks and history its canonical ``dspy.lm15`` request and
+response objects. A canonical response keeps the provider's own body in
+``provider_data``; that body is what the provider-shape readers below work on.
 """
 
 from __future__ import annotations
 
 import ast
+import dataclasses
 import re
 from typing import Any
+
+from dspy.lm15 import Request, Response, TextPart, ThinkingPart
 
 from rlmbenchy.chatgpt_auth import (
     extract_reasoning_text_from_responses_payload,
@@ -23,7 +30,48 @@ _DSPY_OUTPUT_FIELD_RE = re.compile(r"\[\[\s*##\s*([A-Za-z0-9_]+)\s*##\s*\]\]")
 # ---------------------------------------------------------------------------
 
 
+def _canonical_response_to_dict(response: Response) -> dict[str, Any]:
+    """Chat-completion-shaped view of a canonical response without a provider body."""
+
+    parts = response.message.parts
+    message: dict[str, Any] = {
+        "role": response.message.role,
+        "content": "".join(part.text for part in parts if isinstance(part, TextPart)),
+    }
+    thinking = "".join(part.text for part in parts if isinstance(part, ThinkingPart))
+    if thinking:
+        message["reasoning_content"] = thinking
+    usage = response.usage
+    return {
+        "id": response.id,
+        "model": response.model,
+        "choices": [
+            {
+                "index": 0,
+                "finish_reason": response.finish_reason,
+                "message": message,
+            }
+        ],
+        "usage": {
+            "prompt_tokens": usage.input_tokens,
+            "completion_tokens": usage.output_tokens,
+            "total_tokens": usage.total_tokens,
+        },
+    }
+
+
 def response_to_dict(response: Any, *, _max_depth: int = 32) -> dict[str, Any]:
+    if isinstance(response, (list, tuple)) and response:
+        # DSPy records every candidate of an `n > 1` call; log the first one.
+        response = response[0]
+    if isinstance(response, Response):
+        provider_data = response.provider_data
+        response = (
+            provider_data
+            if isinstance(provider_data, dict) and provider_data
+            else _canonical_response_to_dict(response)
+        )
+
     def _jsonish(value: Any, depth: int = 0) -> Any:
         if depth > _max_depth:
             return {}
@@ -558,6 +606,69 @@ def performance_summary(
             usage_coverage=usage_coverage,
         )
     }
+
+
+# ---------------------------------------------------------------------------
+# Request rendering
+# ---------------------------------------------------------------------------
+
+
+def _part_to_dict(part: Any) -> dict[str, Any]:
+    if not dataclasses.is_dataclass(part) or isinstance(part, type):
+        return {"type": type(part).__name__, "value": str(part)}
+    payload: dict[str, Any] = {}
+    for field in dataclasses.fields(part):
+        value = getattr(part, field.name)
+        if value is None or value == ():
+            continue
+        if isinstance(value, (str, int, float, bool, dict)):
+            payload[field.name] = value
+        elif isinstance(value, (list, tuple)):
+            payload[field.name] = [
+                _part_to_dict(item) if dataclasses.is_dataclass(item) else item
+                for item in value
+            ]
+        else:
+            payload[field.name] = str(value)
+    return payload
+
+
+def _parts_to_content(parts: Any) -> str | list[dict[str, Any]]:
+    if all(isinstance(part, TextPart) for part in parts):
+        return "".join(part.text for part in parts)
+    return [_part_to_dict(part) for part in parts]
+
+
+def request_messages(request: Request) -> list[dict[str, Any]]:
+    """Render a canonical DSPy request as role/content message dicts."""
+
+    messages: list[dict[str, Any]] = []
+    system = request.system
+    if system is not None:
+        messages.append(
+            {
+                "role": "system",
+                "content": system
+                if isinstance(system, str)
+                else _parts_to_content(system),
+            }
+        )
+    messages.extend(
+        {"role": message.role, "content": _parts_to_content(message.parts)}
+        for message in request.messages
+    )
+    return messages
+
+
+def prompt_and_messages(raw_prompt: Any) -> tuple[str | None, list[dict[str, Any]]]:
+    """Split an LM call input into its prompt string and message list.
+
+    DSPy calls an LM with either a prompt string or a canonical request.
+    """
+
+    if isinstance(raw_prompt, Request):
+        return None, request_messages(raw_prompt)
+    return raw_prompt, [{"role": "user", "content": raw_prompt}]
 
 
 # ---------------------------------------------------------------------------

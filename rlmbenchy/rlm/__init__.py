@@ -10,7 +10,7 @@ __all__ = [
     "RLM_MAX_ITERATIONS",
     "RLM_MAX_LLM_CALLS",
     "VALID_ADAPTER_MODES",
-    "ChatGPTResponsesLM",
+    "ChatGPTResponsesEngine",
     "DockerReplRuntime",
     "LMLoggingCallback",
     "LMProfile",
@@ -37,7 +37,7 @@ __all__ = [
 ]
 
 _MODULE_BY_NAME = {
-    "ChatGPTResponsesLM": "rlmbenchy.rlm.lm",
+    "ChatGPTResponsesEngine": "rlmbenchy.rlm.lm",
     "build_lm": "rlmbenchy.rlm.lm",
     "resolve_model_api_key": "rlmbenchy.rlm.lm",
     "validate_supported_parameters_for_openrouter": "rlmbenchy.lm_config",

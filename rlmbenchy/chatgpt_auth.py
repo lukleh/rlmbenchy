@@ -31,16 +31,6 @@ class ChatGPTAuthContext:
     account_id: str | None = None
 
 
-@dataclass(frozen=True)
-class ChatGPTResponsesRequest:
-    model: str
-    instructions: str
-    input: list[dict[str, Any]]
-    seed: int | None = None
-    reasoning: dict[str, Any] | None = None
-    text: dict[str, Any] | None = None
-
-
 def is_chatgpt_api_base(api_base: str) -> bool:
     normalized = str(api_base or "").strip().rstrip("/").lower()
     return normalized == CHATGPT_CODEX_API_BASE.lower()
@@ -49,16 +39,6 @@ def is_chatgpt_api_base(api_base: str) -> bool:
 def is_chatgpt_official_api_base(api_base: str) -> bool:
     normalized = str(api_base or "").strip().rstrip("/").lower()
     return normalized == CHATGPT_OFFICIAL_API_BASE.lower()
-
-
-def normalize_chatgpt_model_for_openai_api(model: str) -> str:
-    value = str(model or "").strip()
-    if "/" not in value:
-        return value
-    provider, model_name = value.split("/", 1)
-    if provider in {"chatgpt", "openai"} and model_name:
-        return model_name
-    return value
 
 
 def normalize_chatgpt_model_for_litellm(model: str) -> str:
@@ -102,77 +82,6 @@ def build_chatgpt_extra_headers(
     if account_id:
         headers["ChatGPT-Account-Id"] = account_id
     return headers
-
-
-def build_chatgpt_responses_request(
-    *,
-    model: str,
-    messages: list[dict[str, Any]],
-    config: dict[str, Any] | None = None,
-    default_instructions: str = DEFAULT_RESPONSES_INSTRUCTIONS,
-) -> ChatGPTResponsesRequest:
-    cfg = dict(config or {})
-    instructions_chunks: list[str] = []
-    input_messages: list[dict[str, Any]] = []
-
-    for message in messages:
-        if not isinstance(message, dict):
-            continue
-        role = str(message.get("role") or "user").strip().lower() or "user"
-        content = _convert_message_content_to_responses_content(message.get("content"))
-        if role in {"system", "developer"}:
-            if content:
-                instructions_chunks.append(_responses_content_to_text(content))
-            continue
-        if not content:
-            continue
-        input_messages.append({"role": role, "content": content})
-
-    if not input_messages:
-        input_messages.append(
-            {
-                "role": "user",
-                "content": [{"type": "input_text", "text": ""}],
-            }
-        )
-
-    explicit_instructions = str(cfg.pop("instructions", "") or "").strip()
-    instructions = explicit_instructions or "\n\n".join(
-        chunk for chunk in instructions_chunks if chunk
-    )
-    if not instructions:
-        instructions = default_instructions
-
-    seed_value = cfg.pop("seed", None)
-    seed: int | None = None
-    if isinstance(seed_value, bool):
-        seed = None
-    elif isinstance(seed_value, int):
-        seed = seed_value
-    elif isinstance(seed_value, float):
-        seed = int(seed_value)
-    elif isinstance(seed_value, str) and seed_value.strip():
-        try:
-            seed = int(float(seed_value))
-        except ValueError:
-            seed = None
-
-    reasoning = cfg.pop("reasoning", None)
-    if not isinstance(reasoning, dict) or not reasoning:
-        reasoning = None
-
-    text = cfg.pop("text", None)
-    if not isinstance(text, dict) or not text:
-        text = None
-
-    return ChatGPTResponsesRequest(
-        model=model,
-        instructions=instructions,
-        input=input_messages,
-        seed=seed,
-        reasoning=reasoning,
-        text=text,
-    )
 
 
 def extract_text_from_responses_payload(payload: Any) -> str:
@@ -341,74 +250,6 @@ def decode_jwt_claims(token: str | None) -> dict[str, Any]:
     if isinstance(decoded, dict):
         return decoded
     return {}
-
-
-def _convert_message_content_to_responses_content(
-    content: Any,
-) -> list[dict[str, Any]]:
-    if content is None:
-        return []
-    if isinstance(content, str):
-        text = content.strip()
-        return [{"type": "input_text", "text": text}] if text else []
-    if isinstance(content, list):
-        blocks: list[dict[str, Any]] = []
-        for item in content:
-            block = _convert_content_item_to_responses_block(item)
-            if block is not None:
-                blocks.append(block)
-        return blocks
-    if isinstance(content, dict):
-        block = _convert_content_item_to_responses_block(content)
-        return [block] if block is not None else []
-    text = str(content).strip()
-    return [{"type": "input_text", "text": text}] if text else []
-
-
-def _convert_content_item_to_responses_block(item: Any) -> dict[str, Any] | None:
-    if isinstance(item, str):
-        text = item.strip()
-        return {"type": "input_text", "text": text} if text else None
-    if not isinstance(item, dict):
-        text = str(item).strip()
-        return {"type": "input_text", "text": text} if text else None
-
-    item_type = str(item.get("type") or "").strip().lower()
-    if item_type in {"text", "input_text", "output_text"}:
-        text = str(item.get("text") or item.get("content") or "").strip()
-        return {"type": "input_text", "text": text} if text else None
-    if item_type == "image_url":
-        image_url = item.get("image_url")
-        if isinstance(image_url, dict):
-            url = str(image_url.get("url") or "").strip()
-        else:
-            url = str(image_url or "").strip()
-        return {"type": "input_image", "image_url": url} if url else None
-    if item_type == "input_image":
-        payload = dict(item)
-        if isinstance(payload.get("image_url"), dict):
-            image_url = str(payload["image_url"].get("url") or "").strip()
-            payload["image_url"] = image_url
-        if str(payload.get("image_url") or "").strip():
-            payload["type"] = "input_image"
-            return payload
-        return None
-    if item_type:
-        return dict(item)
-
-    text = str(item.get("text") or item.get("content") or "").strip()
-    return {"type": "input_text", "text": text} if text else None
-
-
-def _responses_content_to_text(content: list[dict[str, Any]]) -> str:
-    parts: list[str] = []
-    for item in content:
-        if not isinstance(item, dict):
-            continue
-        text = str(item.get("text") or item.get("content") or "").strip()
-        if text:
-            parts.append(text)
-    return "\n".join(parts).strip()
 
 
 def _extract_response_object(payload: Any) -> dict[str, Any] | None:

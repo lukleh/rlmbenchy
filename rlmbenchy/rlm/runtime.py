@@ -30,6 +30,9 @@ from rlmbenchy.rlm._response_extraction import (
     history_entry_for_logged_call as _history_entry_for_logged_call,
 )
 from rlmbenchy.rlm._response_extraction import (
+    prompt_and_messages as _prompt_and_messages,
+)
+from rlmbenchy.rlm._response_extraction import (
     redact_sensitive as _redact_sensitive,
 )
 from rlmbenchy.rlm._response_extraction import (
@@ -42,7 +45,7 @@ from rlmbenchy.rlm._response_extraction import (
 DEFAULT_SIGNATURE_ID = "rlm_signature"
 RLM_MAX_ITERATIONS = 100
 RLM_MAX_LLM_CALLS = 200
-VALID_ADAPTER_MODES = ("auto", "chat", "json")
+VALID_ADAPTER_MODES = ("auto", "chat", "json", "xml")
 
 
 def normalize_adapter_mode(raw: Any) -> str:
@@ -58,6 +61,8 @@ def normalize_adapter_mode(raw: Any) -> str:
         "chatadapter": "chat",
         "json": "json",
         "jsonadapter": "json",
+        "xml": "xml",
+        "xmladapter": "xml",
     }
     normalized = aliases.get(lowered, lowered)
     if normalized not in VALID_ADAPTER_MODES:
@@ -68,19 +73,24 @@ def normalize_adapter_mode(raw: Any) -> str:
     return normalized
 
 
-def build_adapter(mode: str | None) -> dspy.Adapter | None:
+def build_adapter(mode: str | None) -> dspy.Adapter:
     """Build a settings adapter for the requested mode.
 
-    `auto` preserves DSPy's default behavior by leaving `settings.adapter` unset.
+    `auto` is ChatAdapter with its JSON fallback. The adapter is always set
+    explicitly, so a change of DSPy's own default adapter cannot change the
+    prompt format of a run.
     `chat` forces ChatAdapter without JSON fallback so comparisons stay clean.
     `json` forces JSONAdapter.
+    `xml` forces XMLAdapter, the default adapter of DSPy 3.5.
     """
 
     normalized = normalize_adapter_mode(mode)
     if normalized == "auto":
-        return None
+        return dspy.ChatAdapter()
     if normalized == "chat":
         return dspy.ChatAdapter(use_json_adapter_fallback=False)
+    if normalized == "xml":
+        return dspy.XMLAdapter()
     return dspy.JSONAdapter()
 
 
@@ -120,7 +130,7 @@ class LMLoggingCallback(BaseCallback):
         self,
         call_id: str,
         outputs: Any | None,
-        exception: Exception | None = None,
+        exception: BaseException | None = None,
     ) -> None:
         pass
 
@@ -167,12 +177,10 @@ class LMLoggingCallback(BaseCallback):
         is_sub = self._inside_repl()
         event_prefix = "subllm" if is_sub else "llm"
 
-        prompt = inputs.get("prompt")
-        messages = inputs.get("messages")
-        request_kwargs = inputs.get("kwargs")
+        prompt, payload_messages = _prompt_and_messages(inputs.get("prompt"))
+        request_kwargs = inputs.get("options")
         if not isinstance(request_kwargs, dict):
             request_kwargs = {}
-        payload_messages = messages or [{"role": "user", "content": prompt}]
         merged_kwargs = {
             **dict(getattr(instance, "kwargs", {}) or {}),
             **request_kwargs,
@@ -241,8 +249,8 @@ class LMLoggingCallback(BaseCallback):
     def on_lm_end(
         self,
         call_id: str,
-        outputs: dict[str, Any] | list[dict[str, Any] | str] | None,
-        exception: Exception | None = None,
+        outputs: Any | None,
+        exception: BaseException | None = None,
     ) -> None:
         context = self._inflight.pop(call_id, {})
         request_index = _safe_optional_int(context.get("request_index"))
@@ -411,7 +419,7 @@ class LMLoggingCallback(BaseCallback):
         self,
         call_id: str,
         outputs: Any | None,
-        exception: Exception | None = None,
+        exception: BaseException | None = None,
     ) -> None:
         context = self._inflight.pop(call_id, {})
         tool_name = context.get("tool_name", "")
@@ -432,7 +440,7 @@ class LMLoggingCallback(BaseCallback):
         self,
         call_id: str,
         outputs: Any | None,
-        exception: Exception | None,
+        exception: BaseException | None,
         elapsed_ms: int | None,
     ) -> None:
         stats: dict[str, Any] = {}
@@ -477,7 +485,7 @@ class LMLoggingCallback(BaseCallback):
         call_id: str,
         tool_name: str,
         outputs: Any | None,
-        exception: Exception | None,
+        exception: BaseException | None,
         elapsed_ms: int | None,
         parent_call_id: str | None,
     ) -> None:
