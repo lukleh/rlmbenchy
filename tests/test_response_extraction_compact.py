@@ -185,11 +185,13 @@ def test_extract_cost_prefers_the_provider_figure_over_dspy_estimate() -> None:
     )
 
 
-def test_extract_cost_falls_back_to_the_estimate_dspy_recorded() -> None:
+def test_extract_cost_ignores_the_estimate_dspy_recorded() -> None:
+    """DSPy prices a call from a list for the models it knows. That is not
+    what the provider billed."""
     response = _response(provider_data=_openrouter_body(cost=None))
     entry = {"usage": {"total_tokens": 50}, "cost": 0.0007}
 
-    assert extract_cost(response, entry) == 0.0007
+    assert extract_cost(response, entry) is None
 
 
 def test_extract_cost_returns_none_when_absent() -> None:

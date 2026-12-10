@@ -21,6 +21,24 @@ def is_subscription_model(model: object) -> bool:
     return str(model or "").strip().startswith(SUBSCRIPTION_MODEL_PREFIX)
 
 
+def refuse_earlier_chatgpt_profile(model: object, api_base: object) -> None:
+    """Refuse a profile written for the transport this project used to own.
+
+    Read as it stands, it would be a Chat Completions request to the ChatGPT
+    backend, which fails there with an error that explains nothing.
+    """
+    model_name = str(model or "").strip()
+    if (
+        model_name.startswith("chatgpt/")
+        or "chatgpt.com/backend-api" in str(api_base or "").lower()
+    ):
+        raise ValueError(
+            f"{model_name!r} is a profile for the earlier ChatGPT transport. "
+            f'Write `model = "{SUBSCRIPTION_MODEL_PREFIX}<model>"` with no '
+            "api_base and no key; see the LM profile README."
+        )
+
+
 def parse_optional_secret_string(value: object) -> str | None:
     if value is None:
         return None
@@ -115,6 +133,7 @@ def parse_lm_config(
         api_base = (
             str(lm_raw.get("api_base", default_api_base)).strip() or default_api_base
         )
+        refuse_earlier_chatgpt_profile(model, lm_raw.get("api_base"))
 
     request_raw = lm_raw.get("request", {})
     if not isinstance(request_raw, dict):

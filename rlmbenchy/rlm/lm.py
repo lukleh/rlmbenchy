@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import os
 from typing import Any
 
 import dspy
 
-from rlmbenchy.lm_config import is_subscription_model
+from rlmbenchy.lm_config import is_subscription_model, refuse_earlier_chatgpt_profile
 from rlmbenchy.runtime_config import (
     load_project_env,
     resolve_openrouter_api_key,
@@ -30,6 +31,16 @@ def _refuse_subscription_api_base(model: str, settings: dict[str, Any]) -> None:
             f"subscription token to {settings[named[0]]!r}. Remove the setting; "
             "the route has one fixed address."
         )
+    # With no address on the LM or the call, DSPy reads one from the
+    # environment, under the model's prefix in capitals.
+    prefix = model.split("/", 1)[0].split(":", 1)[0].upper()
+    for variable in (f"{prefix}_API_BASE", f"{prefix}_BASE_URL"):
+        if os.environ.get(variable):
+            raise ValueError(
+                f"{model!r} cannot run while the environment variable {variable} "
+                "is set: DSPy would send the ChatGPT subscription token to the "
+                "address it names. Unset it; the route has one fixed address."
+            )
 
 
 def _has_no_usage(response: Any) -> bool:
@@ -69,7 +80,8 @@ class SubscriptionLM(dspy.LM):
         """
         super().update_history(entry)
         responses = entry.get("response")
-        if not isinstance(responses, list):
+        # One response, or all the candidates of an `n > 1` call.
+        if not isinstance(responses, (list, tuple)):
             responses = [responses]
         if any(_has_no_usage(response) for response in responses):
             raise dspy.LMProviderError(
@@ -155,6 +167,7 @@ def build_lm(
             f"lm.request.{misplaced[0]} is not a request setting: `dspy.LM` reads "
             "it as an argument of its own and would not send it."
         )
+    refuse_earlier_chatgpt_profile(model, api_base)
     kwargs: dict[str, Any] = {
         "cache": False,
         **(request_kwargs or {}),

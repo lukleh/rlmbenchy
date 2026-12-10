@@ -318,10 +318,11 @@ def extract_cost(
 ) -> float | None:
     """Return the cost of the call in USD, or None if unknown.
 
-    The provider's own figure where it reports one (OpenRouter's
-    `usage.cost`), else the estimate DSPy recorded for the call, if it made
-    one. A call DSPy answered from its cache was not billed; DSPy records it
-    with empty usage, and it gets no cost here.
+    Only the provider's own figure counts (OpenRouter's `usage.cost`). DSPy
+    estimates a cost from a price list for the models it knows; that is not
+    what the call was billed, and it is not used. A call DSPy answered from
+    its cache was not billed; DSPy records it with empty usage, and it gets
+    no cost here.
     """
 
     if response is None:
@@ -338,12 +339,7 @@ def extract_cost(
         and isinstance(cost := _provider_usage(item).get("cost"), (int, float))
         and not isinstance(cost, bool)
     ]
-    if reported:
-        return sum(reported)
-    estimate = entry.get("cost")
-    if isinstance(estimate, (int, float)) and not isinstance(estimate, bool):
-        return float(estimate)
-    return None
+    return sum(reported) if reported else None
 
 
 def adaptations_to_dicts(history_entry: dict[str, Any] | None) -> list[dict[str, Any]]:

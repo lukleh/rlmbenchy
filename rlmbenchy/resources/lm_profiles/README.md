@@ -81,7 +81,9 @@ Where a profile's requests go:
   it (`LMUnsupportedFeatureError`). That covers the provider-specific
   settings earlier profiles carried: `include_reasoning`,
   `chat_template_kwargs`, `reasoning_format`, `usage`, `extra_body`,
-  `extra_headers`.
+  `extra_headers`, and the `instructions` and `text` settings of the
+  earlier ChatGPT profiles. DSPy's error suggests its LiteLLM engine for
+  such a setting; this project does not install it.
 - `reasoning_effort = "high"` is an older DSPy spelling of
   `reasoning = { effort = "high" }` and is still taken. The bundled
   profiles use the table.

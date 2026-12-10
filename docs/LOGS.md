@@ -301,10 +301,9 @@ Three producers, each at its natural boundary:
   the provider's.
 - Token usage and cost on `llm.response` are those of the call itself. The
   token counts are the provider's. The cost is the one the provider reports
-  (OpenRouter's `usage.cost`), else DSPy's estimate where DSPy has one.
-  DSPy has none for the bundled profiles, so a call to a provider that
-  reports no cost is logged without one. There is no price table in this
-  repo.
+  (OpenRouter's `usage.cost`) and nothing else: a call to a provider that
+  reports no cost is logged without one. DSPy's own estimate from its
+  price list is not used, and there is no price table in this repo.
   Every candidate of an `n > 1` call is counted, and a call answered from
   DSPy's cache has no usage and no cost.
 - Raw OTel records remain accessible; viewers project them but never hide them.

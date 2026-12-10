@@ -7,6 +7,7 @@ from pathlib import Path
 import dspy
 import pytest
 
+from rlmbenchy.lm_config import parse_lm_config
 from rlmbenchy.rlm.lm import SubscriptionLM, build_lm, resolve_model_api_key
 from rlmbenchy.workbench.config import load_lm_profile
 from tests.lm_wire import (
@@ -231,6 +232,51 @@ def test_build_lm_refuses_an_api_base_for_a_subscription_model_before_building(
         build_lm(model=_SUBSCRIPTION_MODEL, api_key="", **arguments)  # type: ignore[arg-type]
 
 
+@pytest.mark.parametrize("variable", ["OPENAI-CODEX_API_BASE", "OPENAI-CODEX_BASE_URL"])
+@pytest.mark.parametrize("when", ["build", "call"])
+@pytest.mark.usefixtures("codex_home")
+def test_subscription_model_is_refused_while_the_environment_names_an_address(
+    variable: str, when: str, monkeypatch: pytest.MonkeyPatch, native_wire: NativeWire
+) -> None:
+    """With no address on the LM or the call, DSPy takes one from the
+    environment and sends the subscription token there."""
+    if when == "build":
+        monkeypatch.setenv(variable, _OTHER_HOST)
+        with pytest.raises(ValueError, match=variable):
+            build_lm(api_base=None, model=_SUBSCRIPTION_MODEL, api_key="")
+        return
+    lm = build_lm(api_base=None, model=_SUBSCRIPTION_MODEL, api_key="")
+    monkeypatch.setenv(variable, _OTHER_HOST)
+    with pytest.raises(ValueError, match=variable):
+        lm("hello")
+    assert native_wire.urls == []
+
+
+@pytest.mark.parametrize(
+    ("model", "api_base"),
+    [
+        ("chatgpt/gpt-6.2-sol", "https://chatgpt.com/backend-api/codex"),
+        ("chatgpt/gpt-6.2-sol", None),
+        ("gpt-6.2-sol", "https://chatgpt.com/backend-api/codex"),
+        ("gpt-6.2-sol", "https://chatgpt.com/backend-api"),
+    ],
+)
+def test_a_profile_for_the_earlier_chatgpt_transport_is_refused_by_name(
+    model: str, api_base: str | None
+) -> None:
+    """Read as it stands it would be a Chat Completions request to the
+    ChatGPT backend."""
+    with pytest.raises(ValueError, match="openai-codex:<model>"):
+        build_lm(api_base=api_base, model=model, api_key="")
+    lm_table = {"model": model, **({"api_base": api_base} if api_base else {})}
+    with pytest.raises(ValueError, match="openai-codex:<model>"):
+        parse_lm_config(
+            {"lm": lm_table},
+            default_api_base="https://openrouter.ai/api/v1",
+            default_model="openrouter/openai/gpt-oss-20b",
+        )
+
+
 def test_build_lm_refuses_a_key_for_a_subscription_model() -> None:
     """DSPy ignores a key on this route. A profile that names one would look
     as if it chose the account."""
@@ -342,6 +388,17 @@ def test_dspy_returns_a_failed_response_as_an_empty_answer(
 
     assert lm("hello") == [""]
     assert lm.history[-1]["usage"] == {}
+
+
+@pytest.mark.usefixtures("codex_home")
+def test_subscription_call_with_several_candidates_that_report_usage_succeeds(
+    native_wire: NativeWire,
+) -> None:
+    """DSPy records the candidates of an `n > 1` call as a tuple."""
+    outputs = _subscription_lm()("hello", n=2)
+
+    assert len(outputs) == 2
+    assert len(native_wire.urls) == 2
 
 
 @pytest.mark.usefixtures("codex_home")
