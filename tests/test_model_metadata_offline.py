@@ -9,6 +9,7 @@ enough in the import chain.
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import subprocess
 import sys
@@ -22,12 +23,11 @@ def test_local_model_metadata_is_enabled() -> None:
 def test_importing_rlmbenchy_pins_model_metadata_without_network_access() -> None:
     """A fresh process, with the variable unset and every socket refused:
     importing the package sets the variable, and DSPy then answers a question
-    about a model from its bundled snapshot. LiteLLM is not loaded."""
+    about a model from its bundled snapshot."""
     script = textwrap.dedent(
         """
         import os
         import socket
-        import sys
 
 
         def refuse(*args, **kwargs):
@@ -51,7 +51,6 @@ def test_importing_rlmbenchy_pins_model_metadata_without_network_access() -> Non
             api_key="test-key",
         )
         print(lm.supports_reasoning, lm.supports_response_schema)
-        print("litellm" in sys.modules)
         """
     )
     env = {
@@ -68,4 +67,12 @@ def test_importing_rlmbenchy_pins_model_metadata_without_network_access() -> Non
         env=env,
     )
 
-    assert result.stdout.split() == ["True", "False", "False", "False"]
+    assert result.stdout.split() == ["True", "False", "False"]
+
+
+def test_litellm_and_the_openai_sdk_are_not_installed() -> None:
+    """The LM layer runs on DSPy's native engine alone. A dependency that
+    brings either package back changes which engine DSPy may pick elsewhere
+    and what gets installed, so it should be a deliberate decision."""
+    assert importlib.util.find_spec("litellm") is None
+    assert importlib.util.find_spec("openai") is None

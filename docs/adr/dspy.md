@@ -29,7 +29,8 @@ Where DSPy appears today (updated for DSPy 3.5.0):
   for OpenRouter, NVIDIA and local profiles" below. The ChatGPT
   subscription profiles are `SubscriptionLM`, a `dspy.LM` subclass with two
   checks, on DSPy's `openai-codex` route; see "DSPy's built-in route for
-  the ChatGPT subscription profiles". Nothing calls LiteLLM.
+  the ChatGPT subscription profiles". LiteLLM is not installed; see
+  "No LiteLLM dependency".
 - `rlmbenchy/rlm/runtime.py` — `build_adapter()` always returns an explicit
   `dspy.ChatAdapter`, `dspy.JSONAdapter`, or `dspy.XMLAdapter`;
   `LMLoggingCallback` implements `dspy.utils.callback.BaseCallback` and
@@ -54,7 +55,8 @@ swaps it for a provider's native reasoning.
   engine (`engine="lm15"`).
 - **Not used**: `dspy.RLM`, `dspy.ChainOfThought`, `dspy.ReAct`,
   `dspy.Reasoning`, optimizers/teleprompters, DSPy's evaluate framework,
-  DSPy's LiteLLM engine, custom engines, `dspy.lm15.register_provider`.
+  DSPy's LiteLLM engine (LiteLLM is not installed), custom engines,
+  `dspy.lm15.register_provider`.
 
 ## What DSPy Gives Us Cheaply
 
@@ -72,7 +74,7 @@ swaps it for a provider's native reasoning.
 
 ## What We Pay
 
-- Version pin at `dspy[litellm]==3.5.0` — any DSPy bump must be treated as
+- Version pin at `dspy==3.5.0` — any DSPy bump must be treated as
   a surface-area review. The 3.2.1 → 3.5.0 bump replaced the LM extension
   point (`forward()` overrides became engines), the callback inputs, and
   the history entries, and most of it did not fail loudly.
@@ -120,7 +122,7 @@ profile's `[lm.request]` settings as written:
   `dspy.LM("openai/<model as written>", model_type="chat", api_base=...)`.
 
 `engine="lm15"` is strict: it refuses a setting it cannot send, by name, and
-never falls back to LiteLLM. There is no custom engine and no registered
+has no fallback engine. There is no custom engine and no registered
 provider for these profiles, and nothing of ours between the profile and
 DSPy except the argument check below.
 
@@ -212,10 +214,31 @@ What we add, in `rlmbenchy/rlm/lm.py` and the profile loader:
   `dspy.settings.disable_history` is set, which nothing here does, and its
   `acall` path is not covered by an offline test.
 
+## No LiteLLM dependency
+
+**Date:** 2026-12-10
+
+With both changes above in place nothing imported LiteLLM any more, so the
+dependency is `dspy==3.5.0` without the `litellm` extra and without a
+LiteLLM pin. LiteLLM, the OpenAI SDK and the sixteen packages only they
+needed (boto3, tiktoken, tokenizers, jinja2 and others) are no longer
+installed: `uv.lock` went from 83 packages to 65.
+`tests/test_model_metadata_offline.py` fails if either package becomes
+importable again.
+
+Two things keep a LiteLLM name without LiteLLM:
+
+- `LITELLM_LOCAL_MODEL_COST_MAP`, set by `rlmbenchy/_model_metadata.py`.
+  DSPy reads its own bundled model metadata under that variable name.
+- `engine="lm15"` in `build_lm`. DSPy's default engine choice may use
+  LiteLLM where it is installed, for example in an environment that has it
+  for another package; naming the engine keeps a run the same there.
+
 The sections below describe the state after the 3.5.0 upgrade and before
-these two changes. Where they mention the LiteLLM engine, `extra_body`,
-`reasoning_effort`, LiteLLM's model list, `ChatGPTResponsesEngine` or the
-ChatGPT transport, the two sections above supersede them.
+these three changes. Where they mention LiteLLM, the LiteLLM engine,
+`extra_body`, `reasoning_effort`, LiteLLM's model list,
+`ChatGPTResponsesEngine` or the ChatGPT transport, the sections above
+supersede them.
 
 ## The 3.5.0 Upgrade, Checked Against 3.2.1
 

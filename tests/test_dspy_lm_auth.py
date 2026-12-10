@@ -102,7 +102,7 @@ def test_build_lm_sends_an_openrouter_model_to_dspy_as_written() -> None:
     )
 
     assert lm.model == "openrouter/openai/gpt-oss-20b"
-    # DSPy's native engine, which refuses instead of falling back to LiteLLM.
+    # DSPy's native engine, which refuses a setting and has no fallback.
     assert lm.engine == "lm15"
     assert lm.kwargs["api_base"] == "https://openrouter.ai/api/v1"
     assert lm.kwargs["temperature"] == 1.0

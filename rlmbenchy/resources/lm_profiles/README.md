@@ -57,8 +57,8 @@ Where a profile's requests go:
   backend, described below. `build_lm` hands the model to DSPy as written,
   without an `api_base` and without a key.
 - All three run on DSPy's native engine, named explicitly
-  (`engine="lm15"`). That engine never falls back to LiteLLM: a setting it
-  cannot send fails the call.
+  (`engine="lm15"`). That engine has no fallback: a setting it cannot send
+  fails the call. LiteLLM is not a dependency of this package.
 - A profile without an `api_base` gets OpenRouter's, except a ChatGPT
   subscription profile, which never gets one.
 
@@ -310,13 +310,13 @@ explicit value in the shell still wins:
 
 `tests/test_model_metadata_offline.py` checks, in a fresh process with every
 socket refused, that importing `rlmbenchy` sets the variable and that an LM
-can then be built and asked about its capabilities without LiteLLM being
-loaded.
+can then be built and asked about its capabilities. The same file checks
+that neither LiteLLM nor the OpenAI SDK is installed.
 
 Nothing in a run depends on that metadata today. The step prompt asks every
 model for a `reasoning` field (it is a plain text field, not
 `dspy.Reasoning`), and DSPy lists none of the bundled OpenRouter, NVIDIA or
 local models as taking a response schema.
 
-No profile calls LiteLLM. The variable keeps its LiteLLM name because DSPy
+LiteLLM is not installed. The variable keeps its LiteLLM name because DSPy
 reads it under that name.

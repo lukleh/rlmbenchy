@@ -420,8 +420,7 @@ def test_setting_dspy_cannot_send_fails_the_first_call_by_name(
     setting: dict[str, Any], endpoint: dict[str, str], call: str, wire: NativeWire
 ) -> None:
     """DSPy's native engine refuses a request setting it has no place for,
-    and nothing is sent. The error names the setting. On LiteLLM such a
-    setting went into the request body unchecked."""
+    and nothing is sent. The error names the setting."""
     (name,) = setting
     lm = build_lm(api_key="test-key", request_kwargs=setting, num_retries=0, **endpoint)
 

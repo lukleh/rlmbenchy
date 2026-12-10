@@ -160,7 +160,7 @@ def build_lm(
         **(request_kwargs or {}),
         **extra_kwargs,
         # DSPy's native engine and nothing else: a setting it cannot send is
-        # refused by name on the first call, never handed to LiteLLM.
+        # refused by name on the first call, never handed to another engine.
         "engine": "lm15",
     }
     if is_subscription_model(model):
