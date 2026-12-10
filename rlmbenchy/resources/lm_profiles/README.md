@@ -136,7 +136,7 @@ ChatGPT/Codex via your ChatGPT subscription:
   so the runtime does not have to infer that wrapper choice.
 - The bundled profiles intentionally set only `reasoning.effort` under
   `[lm.request]`. A reasoning summary is requested only when a profile also
-  sets `reasoning.summary`. No other key of the `reasoning` table is sent,
+  sets `reasoning.summary`, or a call names one. No other key of the `reasoning` table is sent,
   a table without `effort` is sent with `medium`, and an effort outside
   DSPy's list (`off` or `none`, `minimal`, `low`, `medium`, `high`, `xhigh`,
   `max`) fails the first call.
@@ -153,8 +153,9 @@ ChatGPT/Codex via your ChatGPT subscription:
   `response_format`, `extra_body`, ...) is dropped without an error, as
   before DSPy 3.5. `reasoning_effort` sets the effort like
   `reasoning.effort`.
-  A reasoning `summary` passed to a single call is not used; name it in the
-  profile.
+  A reasoning `summary` of `concise` or `detailed` passed to a single call
+  is sent in place of the profile's. `auto` passed to a call is not told
+  apart from the one DSPy adds by itself, and the profile's is sent.
 - This is an experimental compatibility transport, not a stable OpenAI
   Platform API. It calls the Codex Responses backend directly and may need
   updates when that backend changes.

@@ -836,13 +836,76 @@ def test_chatgpt_request_log_shows_the_options_that_were_sent(
 
 
 @pytest.mark.usefixtures("no_codex_auth")
+@pytest.mark.parametrize("call", ["prompt", "auto"])
+@pytest.mark.parametrize(
+    ("profile_reasoning", "call_reasoning", "sent"),
+    [
+        # A summary the call names wins over the profile's, or stands alone.
+        (
+            {"effort": "high", "summary": "detailed"},
+            {"effort": "low", "summary": "concise"},
+            {"effort": "low", "summary": "concise"},
+        ),
+        (
+            {"effort": "high"},
+            {"effort": "low", "summary": "concise"},
+            {"effort": "low", "summary": "concise"},
+        ),
+        (
+            {"effort": "high", "summary": "concise"},
+            {"effort": "low", "summary": "detailed"},
+            {"effort": "low", "summary": "detailed"},
+        ),
+        # A call that names none keeps the profile's, and DSPy's own `auto`
+        # is not sent.
+        (
+            {"effort": "high", "summary": "detailed"},
+            {"effort": "low"},
+            {"effort": "low", "summary": "detailed"},
+        ),
+        ({"effort": "high"}, {"effort": "low"}, {"effort": "low"}),
+        # `auto` from a call looks like DSPy's own.
+        ({"effort": "high"}, {"effort": "low", "summary": "auto"}, {"effort": "low"}),
+    ],
+)
+def test_chatgpt_reasoning_summary_of_a_call_wins_over_the_profile(
+    call: str,
+    profile_reasoning: dict[str, str],
+    call_reasoning: dict[str, str],
+    sent: dict[str, str],
+    sent_bodies: list[dict[str, Any]],
+) -> None:
+    lm = build_lm(
+        api_base=CHATGPT_CODEX_API_BASE,
+        model="chatgpt/gpt-6.2-sol",
+        api_key="test-key",
+        request_kwargs={"reasoning": dict(profile_reasoning)},
+        lm_transport="chatgpt_responses",
+        num_retries=0,
+    )
+    callback, records = _request_log()
+    options = {"reasoning": dict(call_reasoning)}
+
+    with dspy.context(lm=lm, adapter=build_adapter("auto"), callbacks=[callback]):
+        if call == "prompt":
+            lm("hello", **options)
+        else:
+            dspy.Predict(_Action)(variables_info="none", config=options)
+
+    (body,) = sent_bodies
+    assert body["reasoning"] == sent
+    assert _logged_options(records) == [{"reasoning": sent}]
+
+
+@pytest.mark.usefixtures("no_codex_auth")
 @pytest.mark.parametrize("profile", _CHATGPT_PROFILES)
 @pytest.mark.parametrize("call", ["prompt", "auto", "json"])
 def test_chatgpt_request_log_shows_the_options_of_every_profile(
     profile: LMProfile, call: str, sent_bodies: list[dict[str, Any]]
 ) -> None:
-    """The log lists what the ChatGPT backend got, and the run seed: DSPy
-    hands the seed to LiteLLM, which leaves it out of a Responses request."""
+    """The log lists what the ChatGPT backend got. The run seed is not part
+    of it: DSPy hands the seed to LiteLLM, which leaves it out of a Responses
+    request."""
     lm = _build(profile)
     callback, records = _request_log()
 

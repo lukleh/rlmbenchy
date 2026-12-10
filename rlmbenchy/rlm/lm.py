@@ -32,6 +32,8 @@ from rlmbenchy.runtime_config import (
 
 # Provider options the ChatGPT backend accepts next to the canonical request.
 _CHATGPT_PASSTHROUGH_EXTENSIONS = ("text", "instructions")
+# Reasoning summaries only a call or a profile asks for; DSPy's own is `auto`.
+_NAMED_SUMMARIES = ("concise", "detailed")
 # Sampling and length settings the ChatGPT backend rejects. A profile that
 # sets one still builds; the setting is not sent.
 _CHATGPT_REJECTED_SETTINGS = (
@@ -83,9 +85,11 @@ class ChatGPTResponsesEngine:
         config = request.config
         extensions = dict(config.extensions or {})
         reasoning = config.reasoning
-        if reasoning is not None:
-            # DSPy asks for a reasoning summary on every reasoning request.
-            # This transport sends one only when the profile names it.
+        if reasoning is not None and reasoning.summary not in _NAMED_SUMMARIES:
+            # DSPy asks for an `auto` summary on every reasoning request that
+            # names none. This transport sends one only when the call or the
+            # profile names it; a call that names `auto` itself cannot be
+            # told apart and gets the profile's.
             reasoning = replace(reasoning, summary=self.reasoning_summary)
         return replace(
             request,
