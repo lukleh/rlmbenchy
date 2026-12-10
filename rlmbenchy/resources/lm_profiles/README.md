@@ -120,11 +120,8 @@ ChatGPT/Codex via your ChatGPT subscription:
 - `ultra` is intentionally not a profile effort: in Codex it is an
   orchestration mode that delegates work to subagents, which a single
   subscription-backed Responses request cannot reproduce.
-- Previous-generation `gpt-5.5` profiles remain available:
-- `model-chatgpt-gpt-5.5_low.toml`
-- `model-chatgpt-gpt-5.5_medium.toml`
-- `model-chatgpt-gpt-5.5_high.toml`
-- `model-chatgpt-gpt-5.5_xhigh.toml`
+- The `gpt-5.5` profiles are gone: the ChatGPT backend no longer serves
+  that model to a subscription account.
 - These target `https://chatgpt.com/backend-api/codex` and the runtime now
   translates requests onto the subscription-backed `responses` transport.
 - The bundled ChatGPT profiles set `transport = "chatgpt_responses"` explicitly
@@ -251,34 +248,20 @@ OpenRouter Gemma 4 and Qwen 3 / 3.5 `_thinking` profiles:
 - Tests: `tests/test_lm_profile_gemma_qwen_reasoning.py` (parameterized
   live call across all five profiles, gated on `live_llm`).
 
-NVIDIA NIM Nemotron 3 Super:
+NVIDIA NIM Nemotron 3.5 Super VL:
 
-- Profile: `model-nvidia-nemotron-3-super-120b-a12b.toml`
+- Profile: `model-nvidia-nemotron-3.5-super-vl-120b-a12b.toml`
 - Targets `https://integrate.api.nvidia.com/v1` with model
-  `nvidia/nemotron-3-super-120b-a12b`.
+  `nvidia/nemotron-3.5-super-vl-120b-a12b`. It replaced Nemotron 3
+  Super and Gemma 3 27B IT, which NVIDIA retired from the endpoint.
 - Auth uses `api_key_env = "NVIDIA_API_KEY"`. If your shell sources
   `~/.secrets`, export it there.
-- Sampling follows NVIDIA's model page recommendation: `temperature = 1.0`
-  and `top_p = 0.95`.
+- Sampling is carried over from the Nemotron 3 Super profile:
+  `temperature = 1.0` and `top_p = 0.95`.
 - `chat_template_kwargs = { enable_thinking = true, force_nonempty_content = true }`
   keeps the model's reasoning mode enabled while still forcing a normal content
   channel for agent/coding workloads.
-- Tests: `tests/test_lm_profile_nvidia_nemotron_3_super_120b_a12b.py`
-  (static drift checks + optional live smoke).
-
-NVIDIA NIM Google Gemma 3 27B IT:
-
-- Profile: `model-nvidia-google-gemma-3-27b-it.toml`
-- Targets `https://integrate.api.nvidia.com/v1` with model
-  `google/gemma-3-27b-it`.
-- Auth uses `api_key_env = "NVIDIA_API_KEY"`.
-- Sampling follows Gemma 3's common instruction-tuned recipe:
-  `temperature = 1.0`, `top_p = 0.95`, and `top_k = 64`.
-- This profile replaced the earlier NVIDIA DeepSeek V4 Flash profile because
-  the DeepSeek family was catalog-listed but did not return chat-completion
-  responses in direct endpoint probes, while Gemma 3 27B returned quickly on
-  the same endpoint and API key.
-- Tests: `tests/test_lm_profile_nvidia_google_gemma_3_27b_it.py`
+- Tests: `tests/test_lm_profile_nvidia_nemotron_3_5_super_vl_120b_a12b.py`
   (static drift checks + optional live smoke).
 
 Reasoning parsing across inference engines:
@@ -398,7 +381,8 @@ behavior is just slightly less optimal than for the bundled models.
 Since DSPy 3.5 the reasoning of a step is the text the model wrote in that
 field. The provider-side reasoning is logged but no longer enters the step
 history; DSPy 3.2.1 used it whenever one came back. The same holds for the
-local and NVIDIA profiles, whose models LiteLLM does not list either.
+local profile and the NVIDIA profile, whose models LiteLLM does not list
+either.
 
 Fix options, in order of preference:
 

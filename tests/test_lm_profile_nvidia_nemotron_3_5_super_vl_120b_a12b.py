@@ -1,4 +1,4 @@
-"""Pin the bundled NVIDIA Nemotron 3 Super profile and smoke-test it live.
+"""Pin the bundled NVIDIA Nemotron 3.5 Super VL profile and smoke-test it live.
 
 Layer A (always runs): parse the TOML profile and pin the intended endpoint,
 model, auth env var, and request defaults.
@@ -27,7 +27,9 @@ from tests.lm_profile_checks import (
     runtime_context,
 )
 
-PROFILE_PATH = BUNDLED_LM_PROFILES_DIR / "model-nvidia-nemotron-3-super-120b-a12b.toml"
+PROFILE_PATH = (
+    BUNDLED_LM_PROFILES_DIR / "model-nvidia-nemotron-3.5-super-vl-120b-a12b.toml"
+)
 
 
 @pytest.fixture
@@ -37,7 +39,7 @@ def profile() -> LMProfile:
 
 def test_profile_identity(profile: LMProfile) -> None:
     assert profile.api_base == "https://integrate.api.nvidia.com/v1"
-    assert profile.model == "nvidia/nemotron-3-super-120b-a12b"
+    assert profile.model == "nvidia/nemotron-3.5-super-vl-120b-a12b"
     assert profile.api_key_env == "NVIDIA_API_KEY"
 
 

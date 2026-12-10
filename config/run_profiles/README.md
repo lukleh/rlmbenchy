@@ -19,7 +19,7 @@ should reference those LM profiles rather than embedding a second LM definition.
 Example:
 
 ```toml
-lm_profile = "model-chatgpt-gpt-5.4_low"
+lm_profile = "model-chatgpt-gpt-5.6-terra_low"
 sub_lm_profile = "model-openrouter-qwen-qwen3-14b"
 workload = "tasks_v0"
 task_limit = 1

@@ -13,10 +13,6 @@ ChatGPT profiles use the user's ChatGPT subscription and have no per-token cost.
 | `model-openrouter-google-gemma-4-31b_thinking.toml` | `google/gemma-4-31b-it` | 0.13 | 0.38 |
 | `model-openrouter-qwen-qwen3.5-35b-a3b_thinking.toml` | `qwen/qwen3.5-35b-a3b` | 0.1625 | 1.30 |
 | `model-openrouter-qwen-qwen3.5-27b_thinking.toml` | `qwen/qwen3.5-27b` | 0.195 | 1.56 |
-| `model-chatgpt-gpt-5.5_low.toml` | `chatgpt/gpt-5.5` | subscription | subscription |
-| `model-chatgpt-gpt-5.5_medium.toml` | `chatgpt/gpt-5.5` | subscription | subscription |
-| `model-chatgpt-gpt-5.5_high.toml` | `chatgpt/gpt-5.5` | subscription | subscription |
-| `model-chatgpt-gpt-5.5_xhigh.toml` | `chatgpt/gpt-5.5` | subscription | subscription |
 | `model-chatgpt-gpt-5.6-sol_low.toml` | `chatgpt/gpt-5.6-sol` | subscription | subscription |
 | `model-chatgpt-gpt-5.6-sol_medium.toml` | `chatgpt/gpt-5.6-sol` | subscription | subscription |
 | `model-chatgpt-gpt-5.6-sol_high.toml` | `chatgpt/gpt-5.6-sol` | subscription | subscription |
