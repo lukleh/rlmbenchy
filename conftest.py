@@ -1,7 +1,7 @@
 """Pytest-wide bootstrap.
 
-Pins LiteLLM to its bundled model-cost map so test behavior depends on the
-installed wheel, not on whatever
+Pins LiteLLM and DSPy to their bundled model metadata so test behavior
+depends on the installed wheels, not on whatever
 ``BerriAI/litellm:main/model_prices_and_context_window.json`` happens to
 serve right now. See ``rlmbenchy/_litellm_bootstrap.py`` for the rationale.
 

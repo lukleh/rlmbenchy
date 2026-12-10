@@ -26,11 +26,15 @@ contact channel.
 
 ## Known dependency advisory
 
-DSPy 3.2.1 depends on `diskcache` 5.6.3, which is affected by
+DSPy 3.5.0 depends on `diskcache` 5.6.3, which is affected by
 [`PYSEC-2026-2447`](https://github.com/pypa/advisory-database/blob/main/vulns/diskcache/PYSEC-2026-2447.yaml).
 The advisory concerns unsafe deserialization when an attacker can write to a
 cache directory that a victim later reads. No fixed `diskcache` release was
 listed when this repository was audited on 2026-07-15.
+
+DSPy 3.5 restricts what it deserializes from its disk cache by default, and
+the runtime builds its LMs with DSPy response caching turned off. Neither is a
+fix for the advisory.
 
 Until the dependency path provides a fix, keep Python and DSPy cache directories
 writable only by the current trusted user. Do not reuse cache directories from

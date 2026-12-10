@@ -17,32 +17,18 @@ from tests.lm_profile_checks import (
     PROFILE_PARAMS,
     PROFILE_PATHS,
     assert_profile_parses,
+    run_live_profile_json_smoke,
     run_live_profile_smoke,
 )
 
 SPECIFIC_PROFILE_TEST_FILES = {
-    "model-chatgpt-gpt-5.5_high.toml": "test_lm_profile_chatgpt_gpt_5_5_high.py",
-    "model-chatgpt-gpt-5.5_low.toml": "test_lm_profile_chatgpt_gpt_5_5_low.py",
-    "model-chatgpt-gpt-5.5_medium.toml": "test_lm_profile_chatgpt_gpt_5_5_medium.py",
-    "model-chatgpt-gpt-5.5_xhigh.toml": "test_lm_profile_chatgpt_gpt_5_5_xhigh.py",
-    "model-chatgpt-gpt-5.6-luna_high.toml": "test_lm_profile_chatgpt_gpt_5_6.py",
-    "model-chatgpt-gpt-5.6-luna_low.toml": "test_lm_profile_chatgpt_gpt_5_6.py",
-    "model-chatgpt-gpt-5.6-luna_max.toml": "test_lm_profile_chatgpt_gpt_5_6.py",
-    "model-chatgpt-gpt-5.6-luna_medium.toml": "test_lm_profile_chatgpt_gpt_5_6.py",
-    "model-chatgpt-gpt-5.6-luna_xhigh.toml": "test_lm_profile_chatgpt_gpt_5_6.py",
-    "model-chatgpt-gpt-5.6-sol_high.toml": "test_lm_profile_chatgpt_gpt_5_6.py",
-    "model-chatgpt-gpt-5.6-sol_low.toml": "test_lm_profile_chatgpt_gpt_5_6.py",
-    "model-chatgpt-gpt-5.6-sol_max.toml": "test_lm_profile_chatgpt_gpt_5_6.py",
-    "model-chatgpt-gpt-5.6-sol_medium.toml": "test_lm_profile_chatgpt_gpt_5_6.py",
-    "model-chatgpt-gpt-5.6-sol_xhigh.toml": "test_lm_profile_chatgpt_gpt_5_6.py",
-    "model-chatgpt-gpt-5.6-terra_high.toml": "test_lm_profile_chatgpt_gpt_5_6.py",
-    "model-chatgpt-gpt-5.6-terra_low.toml": "test_lm_profile_chatgpt_gpt_5_6.py",
-    "model-chatgpt-gpt-5.6-terra_max.toml": "test_lm_profile_chatgpt_gpt_5_6.py",
-    "model-chatgpt-gpt-5.6-terra_medium.toml": "test_lm_profile_chatgpt_gpt_5_6.py",
-    "model-chatgpt-gpt-5.6-terra_xhigh.toml": "test_lm_profile_chatgpt_gpt_5_6.py",
+    "model-chatgpt-gpt-6.2-sol_high.toml": "test_lm_profile_chatgpt_gpt_6_2.py",
+    "model-chatgpt-gpt-6.2-sol_low.toml": "test_lm_profile_chatgpt_gpt_6_2.py",
+    "model-chatgpt-gpt-6.2-sol_max.toml": "test_lm_profile_chatgpt_gpt_6_2.py",
+    "model-chatgpt-gpt-6.2-sol_medium.toml": "test_lm_profile_chatgpt_gpt_6_2.py",
+    "model-chatgpt-gpt-6.2-sol_xhigh.toml": "test_lm_profile_chatgpt_gpt_6_2.py",
     "model-local-gpt-oss-20b.toml": "test_lm_profile_local_gpt_oss_20b.py",
-    "model-nvidia-google-gemma-3-27b-it.toml": "test_lm_profile_nvidia_google_gemma_3_27b_it.py",
-    "model-nvidia-nemotron-3-super-120b-a12b.toml": "test_lm_profile_nvidia_nemotron_3_super_120b_a12b.py",
+    "model-nvidia-nemotron-3.5-super-vl-120b-a12b.toml": "test_lm_profile_nvidia_nemotron_3_5_super_vl_120b_a12b.py",
     "model-openrouter-google-gemma-4-26b-a4b_thinking.toml": "test_lm_profile_openrouter_google_gemma_4_26b_a4b_thinking.py",
     "model-openrouter-google-gemma-4-31b_thinking.toml": "test_lm_profile_openrouter_google_gemma_4_31b_thinking.py",
     "model-openrouter-openai-gpt-oss-120b_high.toml": "test_lm_profile_openrouter_openai_gpt_oss_120b_high.py",
@@ -86,6 +72,21 @@ def test_live_bundled_lm_profile_answers(
     profile = load_lm_profile(profile_path)
 
     run_live_profile_smoke(
+        profile,
+        profile_name=profile_path.name,
+        pytest_config=request.config,
+    )
+
+
+@pytest.mark.live_llm
+@pytest.mark.parametrize("profile_path", PROFILE_PARAMS)
+def test_live_bundled_lm_profile_answers_in_json_mode(
+    profile_path: Path,
+    request: pytest.FixtureRequest,
+) -> None:
+    profile = load_lm_profile(profile_path)
+
+    run_live_profile_json_smoke(
         profile,
         profile_name=profile_path.name,
         pytest_config=request.config,

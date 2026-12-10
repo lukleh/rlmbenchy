@@ -13,38 +13,45 @@ decisions made per-file without the bigger picture.
 
 ## Current DSPy Surface
 
-Where DSPy appears today (paths at time of writing):
+Where DSPy appears today (updated for DSPy 3.5.0):
 
 - `rlmbenchy/rlm/rlm.py` — `class RLM(dspy.Module)`; uses
   `dspy.Signature`, `dspy.Tool`, and DSPy's REPL primitives
-  (`CodeInterpreter`, `FinalOutput`, `REPLHistory`, `REPLVariable`).
+  (`CodeInterpreter`, `FinalOutput`, `REPLHistory`). This is our own loop,
+  not `dspy.RLM`; upstream's module has since moved to `dspy.History`.
+  The loop still shows its history as one block of text, rendered by
+  `_StepEntry`, a small subclass of DSPy's `REPLEntry`.
 - `rlmbenchy/rlm/signatures.py` — builds signatures dynamically via
   `dspy.make_signature`, `dspy.InputField`, `dspy.OutputField`.
-- `rlmbenchy/rlm/lm.py` — subclasses `dspy.LM` with
-  `ChatGPTResponsesLM` for the ChatGPT Responses transport; `build_lm()`
-  returns `dspy.LM` instances.
-- `rlmbenchy/rlm/runtime.py` — `build_adapter()` returns
-  `dspy.ChatAdapter` or `dspy.JSONAdapter`; `LMLoggingCallback` implements
-  `dspy.utils.callback.BaseCallback`.
+- `rlmbenchy/rlm/lm.py` — `build_lm()` returns `dspy.LM` instances. Stock
+  transports name DSPy's LiteLLM engine explicitly (`engine="litellm"`).
+  The ChatGPT Responses transport is `ChatGPTResponsesEngine`, a custom
+  DSPy engine (`complete(Request) -> Response`) passed as `engine=`.
+- `rlmbenchy/rlm/runtime.py` — `build_adapter()` always returns an explicit
+  `dspy.ChatAdapter`, `dspy.JSONAdapter`, or `dspy.XMLAdapter`;
+  `LMLoggingCallback` implements `dspy.utils.callback.BaseCallback` and
+  finds the history entry of each call by the object the call returned.
+- `rlmbenchy/rlm/_response_extraction.py` — reads DSPy's canonical
+  `dspy.lm15` `Request` and `Response` objects for the telemetry log.
 - `rlmbenchy/rlm/executor.py` — wraps callables as `dspy.Tool` and
   consumes `dspy.Prediction`.
-- `rlmbenchy/rlm/reasoning.py` — one monkey-patch on
-  `dspy.adapters.types.reasoning.Reasoning.adapt_to_native_lm_feature`.
-  The patch exists because the ChatGPT Responses transport is not in
-  LiteLLM's `model_cost` map, so DSPy's default "does this model support
-  native reasoning?" check returns `False` even though the endpoint does
-  surface reasoning. The patch forces the reasoning field to remain in
-  the signature for that one transport.
+
+There is no monkey-patch on DSPy any more. The ChatGPT transport keeps the
+explicit `reasoning` field in the signature by declaring
+`supports_reasoning = False` on its engine, which is the capability hint
+`dspy.Reasoning.adapt_to_native_lm_feature` reads.
 
 ## What We Actually Use
 
 - **Used**: `dspy.Module` (base class for `RLM`), `dspy.Signature`
-  (+builder), `dspy.LM` (+subclass for ChatGPT Responses), `dspy.Tool`,
-  `dspy.Prediction`, `dspy.ChatAdapter`, `dspy.JSONAdapter`,
-  `BaseCallback` (for logging), `CodeInterpreter` / `FinalOutput` /
-  `REPLHistory` / `REPLVariable` (REPL primitives).
-- **Not used**: `dspy.ChainOfThought`, `dspy.Predict`,
-  optimizers/teleprompters, DSPy's evaluate framework, DSPy's assertions.
+  (+builder), `dspy.LM` (+custom engine for ChatGPT Responses),
+  `dspy.Tool`, `dspy.Predict`, `dspy.Prediction`, `dspy.ChatAdapter`,
+  `dspy.JSONAdapter`, `dspy.XMLAdapter`, `BaseCallback` (for logging),
+  `CodeInterpreter` / `FinalOutput` / `REPLHistory` / `REPLEntry` (REPL
+  primitives), `dspy.lm15` request/response types.
+- **Not used**: `dspy.RLM`, `dspy.ChainOfThought`, `dspy.ReAct`,
+  optimizers/teleprompters, DSPy's evaluate framework, DSPy's native lm15
+  engine (`engine="auto"` / `"lm15"`).
 
 ## What DSPy Gives Us Cheaply
 
@@ -57,23 +64,141 @@ Where DSPy appears today (paths at time of writing):
   and tool call. Recreating this would be a small observability
   framework in its own right.
 - **REPL primitives** (`CodeInterpreter`, `FinalOutput`,
-  `REPLHistory`, `REPLVariable`) for the RLM loop; these are the shape
+  `REPLHistory`, `REPLEntry`) for the RLM loop; these are the shape
   our loop already speaks.
 
 ## What We Pay
 
-- Version pin at `dspy==3.2.1` — any DSPy bump must be treated as a
-  surface-area review.
-- One monkey-patch (`reasoning.py`). Tight coupling to DSPy's internal
-  `Reasoning.adapt_to_native_lm_feature` classmethod. If DSPy refactors
-  that method, our patch silently breaks (reasoning field may disappear
-  from prompts on ChatGPT Responses runs).
+- Version pin at `dspy[litellm]==3.5.0` — any DSPy bump must be treated as
+  a surface-area review. The 3.2.1 → 3.5.0 bump replaced the LM extension
+  point (`forward()` overrides became engines), the callback inputs, and
+  the history entries, and most of it did not fail loudly.
+- Imports from DSPy modules that are not part of its documented API. A
+  DSPy bump can move or change any of them without notice:
+  - `rlmbenchy/rlm/lm.py`: `dspy.clients.lm15_boundary` (`request_kwargs`,
+    `response_value`), `dspy.clients.engines.litellm_errors`, and
+    `dspy.clients._litellm` (`get_litellm`). They are the conversions and
+    the LiteLLM handle DSPy's own LiteLLM engine uses, and
+    `ChatGPTResponsesEngine` needs the same ones.
+    `tests/test_dspy_lm_auth.py` exercises them end to end.
+  - `rlmbenchy/rlm/rlm.py`: `dspy.adapters.utils` (`parse_value`,
+    `serialize_for_json`, `translate_field_type`) and
+    `dspy.primitives.repl_types` (`REPLEntry`, `REPLHistory`).
+  - `rlmbenchy/rlm/runtime.py`: `ACTIVE_CALL_ID` from `dspy.utils.callback`.
+  - `rlmbenchy/rlm/_response_extraction.py`: `request_kwargs` from
+    `dspy.clients.lm15_boundary`, to log a request's options the way DSPy
+    sends them.
+- The ChatGPT engine is synchronous only. `acall`, `dspy.streamify`, and
+  saving a program that holds a ChatGPT LM are not supported; nothing in
+  this repo uses them.
 - Signature-builder ceremony: callers use `build_task_signature()` which
   returns a `type[dspy.Signature]`; DSPy types leak into
   `build_lm()`'s return type and `RLM`'s public surface. Library users
   see DSPy classes.
 - Debugging signature/adapter behavior means reading DSPy source, not
   our own code.
+- Choices DSPy would otherwise make for us are pinned in our code so that
+  an upgrade cannot change a run silently: the engine (`litellm`), the
+  API family (`model_type`), and the adapter.
+
+## The 3.5.0 Upgrade, Checked Against 3.2.1
+
+Every bundled LM profile was replayed on DSPy 3.2.1 and on 3.5.0 with the
+network stubbed out: a plain call, an adapter call, an adapter call with
+per-call options, and a scripted three-step RLM run. The prompts are
+identical as long as the provider returns no reasoning of its own; the
+second point under "An answered call" covers the other case. The request
+options differ in four ways, all of them DSPy's:
+
+- Chat requests carry `n: 1`. LiteLLM drops it again for NVIDIA NIM.
+- A token limit goes out as `max_completion_tokens` instead of `max_tokens`
+  on the `openrouter/` and `openai/` routes. NVIDIA NIM still receives
+  `max_tokens`. An OpenAI-compatible server behind a profile has to accept
+  the new name; older llama.cpp builds read only `max_tokens`.
+- The ChatGPT transport no longer passes LiteLLM's `retry_strategy`. DSPy
+  retries a failed call itself, `num_retries` times.
+- In `json` adapter mode, the structured-output schema sent for a model
+  that reasons natively no longer lists the `reasoning` field. The prompt
+  never asked for it; 3.2.1 sent a schema that did.
+
+A failed call differs in three ways:
+
+- DSPy retries it, not LiteLLM. With `num_retries` above zero, only a rate
+  limit, a timeout, a server error, or a connection error is retried, after
+  1, 2, 4, … seconds. Under 3.2.1 LiteLLM retried every error, a rejected
+  request or a bad key included. Task runs set `num_retries = 0` for the
+  main LM unless its profile sets `num_retries` under `[lm.request]`. A
+  sub-model built from `sub_lm_profile` keeps DSPy's default of three
+  retries, as it did before the upgrade.
+- A failed step is sent once. Under 3.2.1 the adapters sent it again in
+  another format, whatever the error was: `auto` mode repeated a failed chat
+  request in JSON format, and JSON format tried a strict schema first and
+  plain JSON mode second. One failed step was up to three requests there,
+  with `num_retries = 0`. DSPy 3.5 moves to JSON format only when an answer
+  does not parse. In `auto` mode that second request used to rescue a step
+  from a passing error such as a rate limit; now one such error ends the
+  task with `execution_error`, unless the profile sets `num_retries`.
+- The `error_type` of an `llm.error` event is DSPy's class name
+  (`LMRateLimitError`, `LMInvalidRequestError`, `LMAuthError`, …) where it
+  was LiteLLM's (`RateLimitError`, `BadRequestError`,
+  `AuthenticationError`, …).
+
+An answered call differs in three ways:
+
+- In JSON format DSPy picks the response format before the call: a strict
+  schema for a model LiteLLM lists as taking one, plain JSON mode for the
+  rest, and none where the transport takes none (NVIDIA NIM, ChatGPT). Of
+  the bundled profiles only the two OpenRouter `gpt-oss` ones get the
+  schema, and OpenRouter accepts it for both. A provider that refuses it
+  fails the step; 3.2.1 asked again in plain JSON mode.
+- A `reasoning` field the model was asked to write is the reasoning of the
+  step. 3.2.1 put the provider's hidden reasoning in its place whenever some
+  came back. This changes the step history of the profiles LiteLLM does not
+  list as reasoning-capable.
+- `llm_query` returns an empty string for a reply without content. 3.2.1
+  returned the text `None`.
+
+Three rarer texts that the model reads in its step history differ too:
+
+- A failed `llm_query` shows DSPy's error class, the model name, and for a
+  rate limit DSPy's multi-line advice to the application author.
+- Code or output that contains DSPy's custom-type markers keeps them as
+  `[CUSTOM-TYPE-START]` / `[CUSTOM-TYPE-END]` text in one message. 3.2.1
+  split the message at the markers.
+- The type error after a `SUBMIT` with a value outside a `Literal` is
+  pydantic's message.
+
+The `xml` adapter mode is new with 3.5 and stricter than the others: DSPy's
+XML adapter fails a step whose `<reasoning>` element is empty or that
+carries a field the signature does not have.
+
+In the run log, `reasoning_text` of `llm.response` is the `reasoning` field
+the model wrote whenever the prompt asked for one, on every transport. The
+provider's own reasoning or summary stands in only where the answer has no
+such field.
+
+Four DSPy 3.5 defaults are deliberately not taken, each in one place:
+
+- `build_lm` carries a profile's `reasoning` table in `extra_body`, so it
+  reaches the provider as written. DSPy now reads `reasoning` as its own
+  effort dial and would send `reasoning_effort` in its place, which LiteLLM
+  refuses for every model it does not list as reasoning-capable.
+- `ChatGPTResponsesEngine` sends a reasoning `summary` only when the
+  profile names one. DSPy adds `summary: "auto"` to every reasoning request.
+- `_StepEntry` keeps the `Output (N chars):` line of each REPL step. DSPy
+  removed it when its own RLM moved to a multi-turn transcript.
+- `extract_usage` logs the token counts the provider reported. DSPy
+  withholds a count the provider's other counts contradict, for example an
+  output count smaller than its reasoning part. OpenRouter returns such
+  numbers.
+
+`tests/test_lm_profile_wire_requests.py` pins what every bundled profile
+sends, what the log says was sent, and how often a failed request goes out.
+`tests/test_rlm_runtime.py` pins the step rendering.
+
+Not adopted, and open for a later decision: XML as the default adapter,
+DSPy's native lm15 engine in place of LiteLLM, reasoning summaries on the
+ChatGPT transport, and the multi-turn history of upstream's RLM.
 
 ## Options Considered
 
@@ -115,9 +240,9 @@ Reasons:
    re-creating it is pure cost.
 2. Response caching and retry behavior come free. We have no cached
    reason to regret them.
-3. The monkey-patch is a single point of coupling, not a distributed
-   problem. If DSPy breaks it, we'll know immediately (reasoning stops
-   surfacing on ChatGPT Responses runs) and the fix is localized.
+3. The ChatGPT transport is a single point of coupling, not a distributed
+   problem. Since DSPy 3.5 it is a custom engine behind DSPy's documented
+   engine interface instead of a monkey-patch and `forward()` override.
 4. Phases 1–6 of the simplification plan already deliver the bulk of
    the accidental-complexity reduction. The DSPy surface is real
    complexity, but it earns its keep.
@@ -126,8 +251,8 @@ Reasons:
 
 Come back to this decision if any of these happen:
 
-- DSPy refactors `Reasoning.adapt_to_native_lm_feature` and our
-  monkey-patch breaks twice in a single quarter.
+- DSPy changes its engine interface or the `dspy.clients` conversions
+  `ChatGPTResponsesEngine` relies on twice in a single quarter.
 - A DSPy dependency upgrade becomes blocking (transitive conflicts
   with another critical library).
 - We need a feature DSPy actively resists (e.g. a new transport shape

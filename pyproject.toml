@@ -20,7 +20,7 @@ classifiers = [
     "Programming Language :: Python :: 3.13",
 ]
 dependencies = [
-    "dspy==3.2.1",
+    "dspy[litellm]==3.5.0",
     "python-dotenv>=1.0.1",
     "rich>=13.9.0",
     "datasets>=3.0.0",
@@ -64,10 +64,6 @@ markers = [
     "live_llm: hits real LLM endpoints (OpenRouter, ChatGPT, etc.) and real REPL runtime. COSTS REAL MONEY. Excluded by default; opt in with `pytest -m live_llm`.",
 ]
 filterwarnings = [
-    # DSPy 3.2.x emits this from its own avatar modules during `import dspy`.
-    # Keep the filter narrow so dependency-owned deprecation noise does not hide
-    # live profile progress, while warnings from our code still stay visible.
-    "ignore:The 'prefix' argument in InputField/OutputField is deprecated and has no effect in DSPy\\.:DeprecationWarning:dspy\\..*",
     # LiteLLM emits this from its service logger after successful sync
     # calls when no asyncio loop is registered. It is dependency-owned noise,
     # and live profile output is more useful without a warning footer per call.

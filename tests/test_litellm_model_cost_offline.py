@@ -1,9 +1,11 @@
 """Pin the LiteLLM model-cost map behavior the rest of the codebase depends on.
 
 Together with ``rlmbenchy/_litellm_bootstrap.py`` and the repo-root
-``conftest.py``, this guards against silent drift in
-``supports_reasoning(model)`` — see ``rlmbenchy/resources/lm_profiles/README.md`` for the
-full rationale. If any of these assertions regresses after a ``litellm``
+``conftest.py``, this guards against silent drift in LiteLLM's
+``supports_reasoning(model)``, which ``dspy.LM.supports_reasoning`` delegates
+to on DSPy's LiteLLM engine; ``tests/test_rlm_runtime.py`` pins the value
+DSPy reports. See ``rlmbenchy/resources/lm_profiles/README.md`` for the full
+rationale. If any of these assertions regresses after a ``litellm``
 bump, either the bundled ``model_prices_and_context_window_backup.json``
 stopped listing a model we rely on, or ``LITELLM_LOCAL_MODEL_COST_MAP`` is
 no longer set early enough in the import chain.
@@ -39,7 +41,7 @@ def test_rlmbenchy_import_suppresses_optional_litellm_provider_warnings() -> Non
 
 @pytest.mark.parametrize(
     "model",
-    ["gpt-5.5", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"],
+    ["gpt-5.5", "gpt-6.2-sol"],
 )
 def test_new_chatgpt_models_are_registered_in_local_model_map(model: str) -> None:
     """The bootstrap overlays ChatGPT models absent from pinned LiteLLM data."""
@@ -60,9 +62,7 @@ def test_new_chatgpt_models_are_registered_in_local_model_map(model: str) -> Non
         "openrouter/qwen/qwen3.5-27b",
         "openrouter/qwen/qwen3.5-35b-a3b",
         "gpt-5.5",
-        "gpt-5.6-sol",
-        "gpt-5.6-terra",
-        "gpt-5.6-luna",
+        "gpt-6.2-sol",
     ],
 )
 def test_supports_reasoning_true_for_local_model_map(model: str) -> None:

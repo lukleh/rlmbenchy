@@ -9,6 +9,8 @@ if TYPE_CHECKING:
     from rlmbenchy.logger.rlm_logger import RLMLogger
 
 import dspy
+from dspy.clients.requests import CLIENT_KEYS, EXECUTION_KEYS, build_request
+from dspy.lm15 import Request, Response
 from dspy.primitives.code_interpreter import FinalOutput
 from dspy.utils.callback import ACTIVE_CALL_ID, BaseCallback
 
@@ -30,7 +32,13 @@ from rlmbenchy.rlm._response_extraction import (
     history_entry_for_logged_call as _history_entry_for_logged_call,
 )
 from rlmbenchy.rlm._response_extraction import (
+    prompt_and_messages as _prompt_and_messages,
+)
+from rlmbenchy.rlm._response_extraction import (
     redact_sensitive as _redact_sensitive,
+)
+from rlmbenchy.rlm._response_extraction import (
+    request_options as _request_options,
 )
 from rlmbenchy.rlm._response_extraction import (
     response_to_dict as _response_to_dict,
@@ -42,7 +50,7 @@ from rlmbenchy.rlm._response_extraction import (
 DEFAULT_SIGNATURE_ID = "rlm_signature"
 RLM_MAX_ITERATIONS = 100
 RLM_MAX_LLM_CALLS = 200
-VALID_ADAPTER_MODES = ("auto", "chat", "json")
+VALID_ADAPTER_MODES = ("auto", "chat", "json", "xml")
 
 
 def normalize_adapter_mode(raw: Any) -> str:
@@ -58,6 +66,8 @@ def normalize_adapter_mode(raw: Any) -> str:
         "chatadapter": "chat",
         "json": "json",
         "jsonadapter": "json",
+        "xml": "xml",
+        "xmladapter": "xml",
     }
     normalized = aliases.get(lowered, lowered)
     if normalized not in VALID_ADAPTER_MODES:
@@ -68,20 +78,89 @@ def normalize_adapter_mode(raw: Any) -> str:
     return normalized
 
 
-def build_adapter(mode: str | None) -> dspy.Adapter | None:
+def build_adapter(mode: str | None) -> dspy.Adapter:
     """Build a settings adapter for the requested mode.
 
-    `auto` preserves DSPy's default behavior by leaving `settings.adapter` unset.
+    `auto` is ChatAdapter with its JSON fallback. The adapter is always set
+    explicitly, so a change of DSPy's own default adapter cannot change the
+    prompt format of a run.
     `chat` forces ChatAdapter without JSON fallback so comparisons stay clean.
     `json` forces JSONAdapter.
+    `xml` forces XMLAdapter, the default adapter of DSPy 3.5, also without
+    JSON fallback.
     """
 
     normalized = normalize_adapter_mode(mode)
     if normalized == "auto":
-        return None
+        return dspy.ChatAdapter()
     if normalized == "chat":
         return dspy.ChatAdapter(use_json_adapter_fallback=False)
+    if normalized == "xml":
+        return dspy.XMLAdapter(use_json_adapter_fallback=False)
     return dspy.JSONAdapter()
+
+
+def _request_as_sent(lm: Any, request: Request) -> Request:
+    """The request after the changes the LM's own engine makes to it.
+
+    The ChatGPT transport sends fewer options than DSPy puts in a request.
+    """
+
+    as_sent = getattr(getattr(lm, "engine", None), "request_as_sent", None)
+    return as_sent(request) if callable(as_sent) else request
+
+
+def _logged_request_options(
+    lm: Any, raw_prompt: Any, call_options: dict[str, Any]
+) -> dict[str, Any]:
+    """The settings one call goes out with, for the request log.
+
+    The generation options are read from the canonical request, which is
+    where DSPy has merged the LM's defaults with the options of the call. The
+    defaults are not read a second time: they would bring back a setting the
+    call cleared or the transport drops, and a token limit under a second
+    name. Connection settings and the candidate count are not part of a
+    request and come from the LM and the call.
+    """
+
+    defaults = dict(getattr(lm, "kwargs", {}) or {})
+    settings = {**defaults, **call_options}
+    request = raw_prompt
+    if isinstance(raw_prompt, str):
+        try:
+            # DSPy builds the request of a prompt call the same way.
+            request = build_request(
+                lm,
+                raw_prompt,
+                {
+                    key: value
+                    for key, value in call_options.items()
+                    if key not in EXECUTION_KEYS
+                },
+            )
+        except Exception:
+            # The call itself fails on these options; log them as given.
+            return settings
+    if not isinstance(request, Request):
+        return settings
+    logged = {
+        key: value
+        for key, value in settings.items()
+        if key in CLIENT_KEYS or key in EXECUTION_KEYS
+    }
+    logged.update(
+        _request_options(
+            _request_as_sent(lm, request),
+            str(getattr(lm, "model_type", None) or "chat"),
+        )
+    )
+    if isinstance(raw_prompt, str):
+        # A prompt call sends its tools as they were given. The request
+        # holds them in DSPy's own form.
+        for name in ("tools", "tool_choice"):
+            if settings.get(name) is not None:
+                logged[name] = settings[name]
+    return logged
 
 
 class LMLoggingCallback(BaseCallback):
@@ -120,7 +199,7 @@ class LMLoggingCallback(BaseCallback):
         self,
         call_id: str,
         outputs: Any | None,
-        exception: Exception | None = None,
+        exception: BaseException | None = None,
     ) -> None:
         pass
 
@@ -167,16 +246,20 @@ class LMLoggingCallback(BaseCallback):
         is_sub = self._inside_repl()
         event_prefix = "subllm" if is_sub else "llm"
 
-        prompt = inputs.get("prompt")
-        messages = inputs.get("messages")
-        request_kwargs = inputs.get("kwargs")
-        if not isinstance(request_kwargs, dict):
-            request_kwargs = {}
-        payload_messages = messages or [{"role": "user", "content": prompt}]
-        merged_kwargs = {
-            **dict(getattr(instance, "kwargs", {}) or {}),
-            **request_kwargs,
-        }
+        request_kwargs = inputs.get("options")
+        request_kwargs = (
+            dict(request_kwargs) if isinstance(request_kwargs, dict) else {}
+        )
+        raw_prompt = inputs.get("prompt")
+        if raw_prompt is None:
+            # DSPy also takes the request by keyword: lm(request=...).
+            raw_prompt = request_kwargs.pop("request", None)
+        prompt, payload_messages = _prompt_and_messages(raw_prompt)
+        merged_kwargs = _logged_request_options(instance, raw_prompt, request_kwargs)
+        extra_body = merged_kwargs.pop("extra_body", None)
+        if isinstance(extra_body, dict):
+            # The client library sends these as fields of the request body.
+            merged_kwargs.update(extra_body)
         safe_kwargs = _redact_sensitive(merged_kwargs)
         prompt_chars = _event_prompt_chars(
             {"prompt": prompt, "messages": payload_messages}
@@ -186,7 +269,6 @@ class LMLoggingCallback(BaseCallback):
             "request_index": self._request_index,
             "started_at": time.perf_counter(),
             "lm": instance,
-            "history_len_before": len(getattr(instance, "history", []) or []),
             "is_sub": is_sub,
             "parent_call_id": parent_call_id,
             "prompt": prompt,
@@ -241,8 +323,8 @@ class LMLoggingCallback(BaseCallback):
     def on_lm_end(
         self,
         call_id: str,
-        outputs: dict[str, Any] | list[dict[str, Any] | str] | None,
-        exception: Exception | None = None,
+        outputs: Any | None,
+        exception: BaseException | None = None,
     ) -> None:
         context = self._inflight.pop(call_id, {})
         request_index = _safe_optional_int(context.get("request_index"))
@@ -254,10 +336,7 @@ class LMLoggingCallback(BaseCallback):
         elapsed_ms = (
             int((time.perf_counter() - started_at) * 1000) if started_at else None
         )
-        history_entry = _history_entry_for_logged_call(
-            lm,
-            history_len_before=_safe_optional_int(context.get("history_len_before")),
-        )
+        history_entry = _history_entry_for_logged_call(lm, outputs)
 
         if exception is not None:
             error_data: dict[str, Any] = {
@@ -290,11 +369,13 @@ class LMLoggingCallback(BaseCallback):
             self._emit(error_event)
             return
 
-        response = (
-            history_entry.get("response") if isinstance(history_entry, dict) else None
-        )
+        if isinstance(history_entry, dict):
+            response = history_entry.get("response")
+        else:
+            # Without a history entry a request call still returns its response.
+            response = outputs if isinstance(outputs, Response) else None
         token_usage = extract_usage(response, history_entry)
-        cost_usd = extract_cost(response)
+        cost_usd = extract_cost(response, history_entry)
         response_dict = _response_to_dict(response) if response is not None else {}
         response_preview = extract_preview(response, outputs)
 
@@ -411,7 +492,7 @@ class LMLoggingCallback(BaseCallback):
         self,
         call_id: str,
         outputs: Any | None,
-        exception: Exception | None = None,
+        exception: BaseException | None = None,
     ) -> None:
         context = self._inflight.pop(call_id, {})
         tool_name = context.get("tool_name", "")
@@ -432,7 +513,7 @@ class LMLoggingCallback(BaseCallback):
         self,
         call_id: str,
         outputs: Any | None,
-        exception: Exception | None,
+        exception: BaseException | None,
         elapsed_ms: int | None,
     ) -> None:
         stats: dict[str, Any] = {}
@@ -477,7 +558,7 @@ class LMLoggingCallback(BaseCallback):
         call_id: str,
         tool_name: str,
         outputs: Any | None,
-        exception: Exception | None,
+        exception: BaseException | None,
         elapsed_ms: int | None,
         parent_call_id: str | None,
     ) -> None:

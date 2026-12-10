@@ -279,10 +279,12 @@ def test_load_open_subtitles_tasks_uses_train_split_metadata(
         }
     ]
     monkeypatch.setattr(
-        "rlmbenchy.datahub.workloads.open_subtitles.source._load_open_subtitles_rows",
-        lambda **_: fake_rows,
+        "rlmbenchy.datahub.workloads.open_subtitles.source._iter_open_subtitles_rows",
+        lambda **_: iter(fake_rows),
     )
 
     tasks = load_open_subtitles_tasks(split="train", config="en-hi", max_rows=1)
     assert len(tasks) == 1
     assert tasks[0]["dataset_meta"]["split"] == "train"
+    # Only the fake rows hold this line; the real archive would not.
+    assert "Good night." in repr(tasks[0])

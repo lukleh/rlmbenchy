@@ -70,6 +70,6 @@ def test_render_dspy_and_repo_rlm_signature_outputs() -> None:
     # Keep lightweight assertions so this remains a stable compare harness.
     assert "llm_query" in dspy_rendered
     assert "llm_query" in repo_rendered
-    assert "repl_history" in dspy_rendered
+    assert "history" in dspy_rendered
     assert "repl_history" in repo_rendered
     assert "input:variables_info" in repo_rendered

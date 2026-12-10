@@ -2,176 +2,142 @@
 
 from __future__ import annotations
 
-import uuid
-from datetime import UTC, datetime
+from dataclasses import replace
 from typing import Any
 
 import dspy
-from dspy.clients import lm as dspy_lm_module
-from dspy.dsp.utils import settings as dspy_settings
-from dspy.utils.exceptions import (
-    ContextWindowExceededError as DspyContextWindowExceededError,
-)
-from litellm import ContextWindowExceededError as LitellmContextWindowExceededError
+from dspy.clients._litellm import get_litellm
+from dspy.clients.engines.litellm_errors import litellm_errors
+from dspy.clients.lm15_boundary import request_kwargs as request_to_sdk_kwargs
+from dspy.clients.lm15_boundary import response_value
+from dspy.lm15 import Config, Request, Response
 
 from rlmbenchy.chatgpt_auth import (
     CHATGPT_CODEX_API_BASE,
     CHATGPT_OFFICIAL_API_BASE,
+    DEFAULT_RESPONSES_INSTRUCTIONS,
     build_chatgpt_extra_headers,
-    build_chatgpt_responses_request,
-    extract_reasoning_text_from_responses_payload,
-    extract_text_from_responses_payload,
     is_chatgpt_api_base,
     is_chatgpt_official_api_base,
     normalize_chatgpt_model_for_litellm,
-    normalize_chatgpt_model_for_openai_api,
     resolve_chatgpt_auth,
 )
 from rlmbenchy.litellm_responses import drain_litellm_responses_stream
 from rlmbenchy.lm_config import VALID_LM_TRANSPORTS
-from rlmbenchy.rlm.reasoning import install_reasoning_native_allowlist_override
 from rlmbenchy.runtime_config import (
     load_project_env,
     resolve_openrouter_api_key,
     resolve_secret_for_env,
 )
 
+# Provider options the ChatGPT backend accepts next to the canonical request.
+_CHATGPT_PASSTHROUGH_EXTENSIONS = ("text", "instructions")
+# Reasoning summaries only a call or a profile asks for; DSPy's own is `auto`.
+_NAMED_SUMMARIES = ("concise", "detailed")
+# Sampling and length settings the ChatGPT backend rejects. A profile that
+# sets one still builds; the setting is not sent.
+_CHATGPT_REJECTED_SETTINGS = (
+    "temperature",
+    "top_p",
+    "max_tokens",
+    "max_completion_tokens",
+)
 
-class ChatGPTResponsesLM(dspy.LM):
-    """LM wrapper for ChatGPT subscription-backed responses transport."""
 
-    def _process_response(self, response: Any) -> list[dict[str, Any]]:
-        if not isinstance(response, dict):
-            return super()._process_response(response)
+class ChatGPTResponsesEngine:
+    """DSPy engine for the ChatGPT subscription-backed Responses transport.
 
-        result: dict[str, Any] = {}
+    DSPy owns caching, retries, history, usage accounting, and callbacks. This
+    engine makes one attempt: it turns the canonical request into a streamed
+    LiteLLM Responses call and reads the drained payload back as a canonical
+    response.
+    """
 
-        text = extract_text_from_responses_payload(response)
-        if text:
-            result["text"] = text
+    # The transport returns reasoning summaries too unreliably for DSPy's
+    # native reasoning path, so signatures keep their explicit reasoning field.
+    supports_reasoning = False
 
-        tool_calls: list[dict[str, Any]] = []
-        for item in response.get("output") or []:
-            if not isinstance(item, dict):
-                continue
-            if str(item.get("type") or "") == "function_call":
-                tool_calls.append(item)
-        if tool_calls:
-            result["tool_calls"] = tool_calls
-
-        reasoning = extract_reasoning_text_from_responses_payload(response)
-        if reasoning:
-            result["reasoning_content"] = reasoning
-
-        return [result]
-
-    def _process_lm_response(
+    def __init__(
         self,
-        response: Any,
-        prompt: str | None,
-        messages: list[dict[str, Any]] | None,
-        **kwargs: Any,
-    ) -> list[dict[str, Any] | str]:
-        if not isinstance(response, dict):
-            return super()._process_lm_response(response, prompt, messages, **kwargs)
+        *,
+        api_base: str,
+        api_key: str,
+        extra_headers: dict[str, Any] | None = None,
+        timeout: Any = None,
+        reasoning_summary: str | None = None,
+    ) -> None:
+        self.api_base = api_base
+        self._api_key = api_key
+        self.extra_headers = dict(extra_headers or {})
+        self.timeout = timeout
+        self.reasoning_summary = reasoning_summary
 
-        outputs: list[dict[str, Any] | str] = list(self._process_response(response))
-        if dspy_settings.disable_history:
-            return outputs
+    def __repr__(self) -> str:
+        return f"{type(self).__name__}(api_base={self.api_base!r})"
 
-        usage = response.get("usage")
-        history_usage = dict(usage) if isinstance(usage, dict) else {}
+    def request_as_sent(self, request: Request) -> Request:
+        """The request with only the generation options this transport sends.
 
-        hidden_params = response.get("_hidden_params")
-        cost = None
-        if isinstance(hidden_params, dict):
-            raw_cost = hidden_params.get("response_cost")
-            if isinstance(raw_cost, (int, float)) and not isinstance(raw_cost, bool):
-                cost = float(raw_cost)
-
-        history_kwargs = {
-            key: value
-            for key, value in kwargs.items()
-            if not str(key).startswith("api_")
-        }
-        self.update_history(
-            {
-                "prompt": prompt,
-                "messages": messages,
-                "kwargs": history_kwargs,
-                "response": response,
-                "outputs": outputs,
-                "usage": history_usage,
-                "cost": cost,
-                "timestamp": datetime.now(UTC).isoformat(),
-                "uuid": str(uuid.uuid4()),
-                "model": self.model,
-                "response_model": str(response.get("model") or "") or None,
-                "model_type": self.model_type,
-            }
-        )
-        return outputs
-
-    def forward(
-        self,
-        prompt: str | None = None,
-        messages: list[dict[str, Any]] | None = None,
-        **kwargs: Any,
-    ) -> Any:
-        kwargs = dict(kwargs)
-        _ = kwargs.pop("cache", self.cache)
-
-        messages = messages or [{"role": "user", "content": prompt}]
-        merged_kwargs = {**self.kwargs, **kwargs}
-        merged_kwargs.pop("rollout_id", None)
-
-        request = build_chatgpt_responses_request(
-            model=normalize_chatgpt_model_for_openai_api(self.model),
-            messages=messages,
-            config={
-                "instructions": merged_kwargs.pop("instructions", None),
-                "seed": merged_kwargs.pop("seed", None),
-                "reasoning": merged_kwargs.pop("reasoning", None),
-                "text": merged_kwargs.pop("text", None),
-            },
+        The backend rejects sampling and length controls, so only the
+        reasoning dial and the accepted provider options are kept. The
+        request log reads its options from here.
+        """
+        config = request.config
+        extensions = dict(config.extensions or {})
+        reasoning = config.reasoning
+        if reasoning is not None and reasoning.summary not in _NAMED_SUMMARIES:
+            # DSPy asks for an `auto` summary on every reasoning request that
+            # names none. This transport sends one only when the call or the
+            # profile names it; a call that names `auto` itself cannot be
+            # told apart and gets the profile's.
+            reasoning = replace(reasoning, summary=self.reasoning_summary)
+        return replace(
+            request,
+            config=Config(
+                reasoning=reasoning,
+                extensions={
+                    key: extensions[key]
+                    for key in _CHATGPT_PASSTHROUGH_EXTENSIONS
+                    if extensions.get(key)
+                },
+            ),
         )
 
-        raw_extra_headers = merged_kwargs.pop("extra_headers", {})
-        extra_headers: dict[str, Any] = (
-            {str(key): value for key, value in raw_extra_headers.items()}
-            if isinstance(raw_extra_headers, dict)
-            else {}
+    def _arguments(self, request: Request) -> dict[str, Any]:
+        config = request.config
+        extensions = dict(config.extensions or {})
+        instructions = str(extensions.get("instructions") or "").strip()
+        data = request_to_sdk_kwargs(self.request_as_sent(request), "responses")
+        data["instructions"] = (
+            instructions
+            or str(data.get("instructions") or "").strip()
+            or DEFAULT_RESPONSES_INSTRUCTIONS
         )
-        api_base = str(merged_kwargs.pop("api_base"))
-        api_key = str(merged_kwargs.pop("api_key"))
-        timeout = merged_kwargs.pop("timeout", None)
-        _ = merged_kwargs.pop("temperature", None)
-        _ = merged_kwargs.pop("max_tokens", None)
-        _ = merged_kwargs.pop("max_completion_tokens", None)
-        _ = merged_kwargs.pop("top_p", None)
+        if config.seed is not None:
+            data["seed"] = config.seed
+        data.update(
+            # Keep the provider prefix for LiteLLM routing. LiteLLM strips it
+            # before sending the model slug to the OpenAI-compatible endpoint.
+            model=normalize_chatgpt_model_for_litellm(request.model),
+            api_base=self.api_base,
+            api_key=self._api_key,
+            extra_headers=dict(self.extra_headers),
+            stream=True,
+            store=False,
+            timeout=self.timeout,
+            num_retries=0,
+        )
+        return data
 
-        try:
-            stream = dspy_lm_module.litellm.responses(
-                input=request.input,
-                instructions=request.instructions,
-                # Keep the provider prefix for LiteLLM routing. LiteLLM strips it
-                # before sending the model slug to the OpenAI-compatible endpoint.
-                model=normalize_chatgpt_model_for_litellm(self.model),
-                api_base=api_base,
-                api_key=api_key,
-                extra_headers=extra_headers,
-                stream=True,
-                store=False,
-                timeout=timeout,
-                seed=request.seed,
-                reasoning=request.reasoning,
-                text=request.text,
-                num_retries=self.num_retries,
-                retry_strategy="exponential_backoff_retry",
-            )
-        except LitellmContextWindowExceededError as exc:
-            raise DspyContextWindowExceededError(model=self.model) from exc
-        return drain_litellm_responses_stream(stream)
+    def complete(self, request: Request) -> Response:
+        # LiteLLM as DSPy's own LiteLLM engine loads it, with DSPy's defaults
+        # applied: no help banner on stdout for each failed call.
+        litellm = get_litellm(feature="the ChatGPT Responses transport")
+        data = self._arguments(request)
+        with litellm_errors(model=request.model):
+            stream = litellm.responses(**data)
+            payload = drain_litellm_responses_stream(stream)
+        return response_value(payload, "responses", request)
 
 
 def load_openrouter_api_key() -> str:
@@ -222,6 +188,40 @@ def resolve_model_api_key(
     return ""
 
 
+def _send_reasoning_object_as_written(kwargs: dict[str, Any]) -> None:
+    """Send a profile's ``reasoning`` object to the provider untouched.
+
+    A profile's ``reasoning`` is the provider's own request field, such as
+    OpenRouter's ``{"enabled": true}``. DSPy reads the same key as its effort
+    dial and sends ``reasoning_effort`` in its place, which LiteLLM refuses
+    for every model it does not list as reasoning-capable. Carried in
+    ``extra_body``, the object reaches the request body as the profile wrote
+    it, and DSPy handles a signature's reasoning field as it does for a
+    profile without the setting: for a model with native reasoning it drops
+    the field from the prompt and asks for low effort. An object that turns
+    reasoning off keeps the field in the prompt instead, and no effort is
+    asked for.
+
+    This covers the settings an LM is built with, on LiteLLM's
+    OpenAI-compatible routes. A ``reasoning`` passed to one call is still
+    DSPy's effort dial, and an ``extra_body`` passed to one call replaces
+    the one built here.
+    """
+
+    extra_body = dict(kwargs.get("extra_body") or {})
+    if isinstance(kwargs.get("reasoning"), dict):
+        extra_body.setdefault("reasoning", kwargs.pop("reasoning"))
+        kwargs["extra_body"] = extra_body
+    # The object may also have been written under `extra_body` itself.
+    sent = extra_body.get("reasoning")
+    if isinstance(sent, dict) and (
+        sent.get("enabled") is False or sent.get("effort") in ("none", "off")
+    ):
+        # DSPy reads an effort of None as reasoning switched off: it keeps
+        # the reasoning field of a signature and sends no effort of its own.
+        kwargs.setdefault("reasoning_effort", None)
+
+
 def build_lm(
     *,
     api_base: str,
@@ -231,8 +231,6 @@ def build_lm(
     lm_transport: str | None = None,
     **extra_kwargs: Any,
 ) -> dspy.LM:
-    install_reasoning_native_allowlist_override()
-
     resolved_lm_transport = str(lm_transport or "auto").strip().lower() or "auto"
     if resolved_lm_transport not in VALID_LM_TRANSPORTS:
         raise ValueError(f"lm_transport must be one of {sorted(VALID_LM_TRANSPORTS)}.")
@@ -282,7 +280,42 @@ def build_lm(
     kwargs.update(extra_kwargs)
 
     if use_chatgpt_responses_lm:
-        kwargs["model_type"] = model_type
-        return ChatGPTResponsesLM(model_name, **kwargs)
+        # The backend rejects these. For a model name DSPy counts as an
+        # OpenAI reasoning model (`gpt-5` names, not `gpt-6`) DSPy would
+        # also refuse a sampling or length setting unless it has the one
+        # value OpenAI's public API takes.
+        for name in _CHATGPT_REJECTED_SETTINGS:
+            kwargs.pop(name, None)
+        # Client settings belong to the engine: DSPy refuses them on an LM
+        # that is built around a custom engine.
+        reasoning = kwargs.get("reasoning")
+        engine = ChatGPTResponsesEngine(
+            api_base=str(kwargs.pop("api_base")),
+            api_key=str(kwargs.pop("api_key")),
+            extra_headers=kwargs.pop("extra_headers", None),
+            timeout=kwargs.pop("timeout", None),
+            reasoning_summary=reasoning.get("summary")
+            if isinstance(reasoning, dict)
+            else None,
+        )
+        kwargs.pop("engine", None)
+        return dspy.LM(model_name, model_type=model_type, engine=engine, **kwargs)
 
+    # One engine for every profile: DSPy's default would route some profiles
+    # through its native engine and others through LiteLLM, depending on which
+    # request options they carry.
+    kwargs.setdefault("engine", "litellm")
+    _send_reasoning_object_as_written(kwargs)
+    if "max_completion_tokens" in kwargs:
+        # DSPy has one token limit, `max_tokens`, and sends it under the name
+        # each route takes. For an OpenAI reasoning model it crashes on the
+        # other spelling.
+        limit = kwargs.pop("max_completion_tokens")
+        if kwargs.get("max_tokens") is None:
+            kwargs["max_tokens"] = limit
+        elif limit is not None and limit != kwargs["max_tokens"]:
+            raise ValueError(
+                f"max_tokens ({kwargs['max_tokens']}) and max_completion_tokens "
+                f"({limit}) are one setting; set one of them."
+            )
     return dspy.LM(model_name, model_type=model_type, **kwargs)

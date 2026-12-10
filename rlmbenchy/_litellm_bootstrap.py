@@ -1,19 +1,21 @@
-"""Pin LiteLLM to its bundled model-cost map.
+"""Pin model metadata to the snapshots bundled in the installed wheels.
 
 LiteLLM otherwise fetches ``model_prices_and_context_window.json`` from
-GitHub ``main`` at import time, meaning the value behind
-``dspy.LM.supports_reasoning`` can change without any package version bump.
-For DSPy's stock LM, that property is backed by LiteLLM's
-``supports_reasoning(model)``. Setting
-``LITELLM_LOCAL_MODEL_COST_MAP=True`` forces LiteLLM to use the JSON bundled
-in the installed wheel, making ``uv.lock`` the single source of truth.
+GitHub ``main`` at import time, so the value behind
+``dspy.LM.supports_reasoning`` could change without any package version bump:
+on DSPy's LiteLLM engine, which every stock profile uses, that property is
+LiteLLM's ``supports_reasoning(model)``. DSPy keeps its own copy of the same
+file for its native engine, behind the same switch. Setting
+``LITELLM_LOCAL_MODEL_COST_MAP=True`` makes both libraries use the data
+bundled in their wheels, so ``uv.lock`` is the single source of truth. The
+overlay below adds models to LiteLLM's map.
 
-See ``rlmbenchy/resources/lm_profiles/README.md`` → "LiteLLM supports_reasoning() — the
+See ``rlmbenchy/resources/lm_profiles/README.md`` → "Model metadata — the
 version pin does not pin the answer" for the full story.
 
 This module must be imported **before** any ``import litellm`` or
-``import dspy`` in the process, because LiteLLM reads the env variable once
-at its own module import time.
+``import dspy`` in the process, because both libraries read the environment
+variable when they first load their metadata.
 """
 
 from __future__ import annotations
@@ -60,17 +62,14 @@ _LOCAL_MODEL_COST_OVERLAY = {
         "supports_xhigh_reasoning_effort": True,
         "supports_minimal_reasoning_effort": True,
     },
-    **{
-        model: {
-            "litellm_provider": "openai",
-            "max_input_tokens": 272000,
-            "mode": "chat",
-            "supported_endpoints": ["/v1/responses"],
-            "supports_native_streaming": True,
-            "supports_reasoning": True,
-            "supports_xhigh_reasoning_effort": True,
-        }
-        for model in ("gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna")
+    "gpt-6.2-sol": {
+        "litellm_provider": "openai",
+        "max_input_tokens": 500000,
+        "mode": "chat",
+        "supported_endpoints": ["/v1/responses"],
+        "supports_native_streaming": True,
+        "supports_reasoning": True,
+        "supports_xhigh_reasoning_effort": True,
     },
 }
 

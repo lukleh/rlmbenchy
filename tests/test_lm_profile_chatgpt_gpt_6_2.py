@@ -8,7 +8,7 @@ from tests.lm_profile_checks import (
     load_bundled_profile,
 )
 
-MODEL_VARIANTS = ("sol", "terra", "luna")
+MODEL_VARIANTS = ("sol",)
 REASONING_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 PROFILE_CASES = [
     pytest.param(model_variant, effort, id=f"{model_variant}-{effort}")
@@ -19,7 +19,7 @@ PROFILE_CASES = [
 
 @pytest.mark.parametrize(("model_variant", "effort"), PROFILE_CASES)
 def test_profile(model_variant: str, effort: str) -> None:
-    model = f"gpt-5.6-{model_variant}"
+    model = f"gpt-6.2-{model_variant}"
     profile = load_bundled_profile(f"model-chatgpt-{model}_{effort}.toml")
 
     assert_profile_identity(

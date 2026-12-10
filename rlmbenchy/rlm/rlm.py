@@ -34,15 +34,46 @@ from dspy.primitives.code_interpreter import (
     CodeInterpreterError,
     FinalOutput,
 )
-from dspy.primitives.repl_types import REPLHistory
+from dspy.primitives.repl_types import REPLEntry, REPLHistory
 from dspy.utils.exceptions import AdapterParseError
 
-from rlmbenchy.rlm.reasoning import install_reasoning_native_allowlist_override
 from rlmbenchy.rlm.repl import ReplRuntimeError
 from rlmbenchy.rlm.signatures import RESERVED_RLM_PREDICTION_FIELDS
 from rlmbenchy.rlm.types import StopReason
 
 _PYTHON_FENCE_LANGS = {"python", "py", "python3", "py3", ""}
+
+
+class _StepEntry(REPLEntry):
+    """A REPL step that labels its output, and the output's length, in prompts.
+
+    DSPy dropped the ``Output (N chars):`` line from this text when its own
+    RLM moved to a multi-turn transcript. This loop still shows the history as
+    one block of text, where the line separates a step's output from its code
+    and tells the model how long a truncated output was.
+    """
+
+    @staticmethod
+    def format_output(output: str, max_output_chars: int = 10_000) -> str:
+        shown = REPLEntry.format_output(output, max_output_chars)
+        return f"Output ({len(output):,} chars):\n{shown}"
+
+
+class _StepHistory(REPLHistory):
+    """The REPL history of this loop; `_StepEntry` renders each step."""
+
+    def append(self, *, reasoning: str = "", code: str, output: str) -> _StepHistory:
+        entry = _StepEntry(
+            reasoning=reasoning,
+            code=code,
+            output=output,
+            max_output_chars=self.max_output_chars,
+        )
+        return _StepHistory(
+            entries=[*self.entries, entry], max_output_chars=self.max_output_chars
+        )
+
+
 LLM_QUERY_PROMPT_CHAR_LIMIT = 20_000
 MAX_CONSECUTIVE_ACTION_PARSE_FAILURES = 3
 _COMPLETED_FIELD_RE = re.compile(
@@ -286,7 +317,6 @@ class RLM(dspy.Module):
             args={"code": {"type": "string", "desc": "Python code to execute"}},
         )
 
-        install_reasoning_native_allowlist_override()
         self._validate_signature_outputs()
         action_sig, extract_sig = self._build_signatures()
         self.generate_action = dspy.Predict(action_sig)
@@ -527,7 +557,14 @@ class RLM(dspy.Module):
             self.interpreter._register_tools()
 
     def _trajectory_from_history(self, history: REPLHistory) -> list[dict[str, Any]]:
-        return [entry.model_dump() for entry in history]
+        return [
+            {
+                "reasoning": entry.reasoning,
+                "code": entry.code,
+                "output": entry.output,
+            }
+            for entry in history
+        ]
 
     def _set_last_run_telemetry(
         self,
@@ -688,7 +725,7 @@ class RLM(dspy.Module):
 
         # -- Init REPL --
         runtime_started = False
-        history = REPLHistory()
+        history: REPLHistory = _StepHistory()
         last_reasoning = ""
         last_code = ""
         all_stdout: list[str] = []

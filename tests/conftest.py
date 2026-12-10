@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import socket
 import sys
+from collections.abc import Iterator
+from typing import Any
 
 import pytest
 
@@ -56,3 +59,55 @@ def pytest_runtest_logreport(report: pytest.TestReport) -> None:
         f"[live_llm] {report.outcome} {report.nodeid} ({report.duration:.1f}s)",
         leading_newline=True,
     )
+
+
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
+
+
+@pytest.fixture(autouse=True)
+def _block_external_network(
+    request: pytest.FixtureRequest,
+    monkeypatch: pytest.MonkeyPatch,
+) -> Iterator[list[str]]:
+    """Fail offline tests that open a connection to a remote host.
+
+    An LM fake that stops intercepting the call does not fail on its own: the
+    request reaches the real provider and the test only sees an auth error.
+    The refused connection is an error inside the test, and client libraries
+    retry or swallow such errors, so the test also fails when it ends.
+
+    Yields the refused hosts.
+    """
+    refused: list[str] = []
+    if request.node.get_closest_marker("live_llm") is not None:
+        yield refused
+        return
+
+    real_connect = socket.socket.connect
+    real_connect_ex = socket.socket.connect_ex
+
+    def _refuse_remote(address: Any) -> None:
+        host = address[0] if isinstance(address, tuple) and address else None
+        if isinstance(host, str) and host not in _LOOPBACK_HOSTS:
+            refused.append(host)
+            raise RuntimeError(
+                f"Offline test tried to connect to {host!r}. Mark the test "
+                "`live_llm` or replace the remote call with a fake."
+            )
+
+    def _guarded_connect(self: socket.socket, address: Any) -> Any:
+        _refuse_remote(address)
+        return real_connect(self, address)
+
+    def _guarded_connect_ex(self: socket.socket, address: Any) -> Any:
+        _refuse_remote(address)
+        return real_connect_ex(self, address)
+
+    monkeypatch.setattr(socket.socket, "connect", _guarded_connect)
+    monkeypatch.setattr(socket.socket, "connect_ex", _guarded_connect_ex)
+    yield refused
+    if refused:
+        pytest.fail(
+            f"Offline test tried to connect to {sorted(set(refused))}. Mark the "
+            "test `live_llm` or replace the remote call with a fake."
+        )

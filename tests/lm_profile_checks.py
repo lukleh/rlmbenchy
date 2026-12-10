@@ -7,14 +7,19 @@ import signal
 import socket
 import sys
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import Any
 from urllib.parse import urlparse
 
+import dspy
 import pytest
 
 from rlmbenchy.chatgpt_auth import is_chatgpt_api_base, resolve_chatgpt_auth
+from rlmbenchy.logger.otel import domain_events_from_otel_records
+from rlmbenchy.logger.rlm_logger import RLMLogger
+from rlmbenchy.rlm._response_extraction import response_to_dict
 from rlmbenchy.rlm.lm import build_lm
+from rlmbenchy.rlm.runtime import LMLoggingCallback, build_adapter
 from rlmbenchy.runtime_config import (
     BUNDLED_LM_PROFILES_DIR,
     load_project_env,
@@ -30,6 +35,11 @@ MAX_PREVIEW_CHARS = 800
 LIVE_CALL_CLIENT_TIMEOUT_S = 20
 LIVE_CALL_HARD_TIMEOUT_S = 45
 LIVE_CALL_MAX_TOKENS = 128
+# A parsed answer comes after the model's hidden reasoning, which the limit
+# counts. The Qwen thinking profiles spend about 2000 tokens on it.
+LIVE_JSON_CALL_MAX_TOKENS = 6000
+LIVE_JSON_CALL_CLIENT_TIMEOUT_S = 120
+LIVE_JSON_CALL_HARD_TIMEOUT_S = 150
 
 
 def load_bundled_profile(filename: str) -> LMProfile:
@@ -67,6 +77,27 @@ def assert_profile_request(
 def assert_profile_parses(profile: LMProfile) -> None:
     assert profile.api_base
     assert profile.model
+
+
+def runtime_context(lm: dspy.LM) -> Any:
+    """DSPy settings a task run uses: the LM and the default adapter mode."""
+
+    return dspy.context(lm=lm, adapter=build_adapter("auto"))
+
+
+def last_provider_response(lm: dspy.LM) -> dict[str, Any]:
+    """The provider's own response body for the LM's latest call."""
+
+    assert lm.history, "LM history should contain at least one entry after a call"
+    return response_to_dict(lm.history[-1].get("response"))
+
+
+def last_response_format(lm: dspy.LM) -> Any:
+    """The response format DSPy asked for in the LM's latest call."""
+
+    assert lm.history, "LM history should contain at least one entry after a call"
+    request = lm.history[-1].get("request")
+    return getattr(getattr(request, "config", None), "response_format", None)
 
 
 def _is_loopback_endpoint(api_base: str) -> bool:
@@ -205,12 +236,22 @@ def live_call_deadline(seconds: int, message: str) -> Iterator[None]:
         signal.signal(signal.SIGALRM, previous_handler)
 
 
-def run_live_profile_smoke(
+class _SmokeAnswer(dspy.Signature):
+    """Follow the instruction."""
+
+    instruction: str = dspy.InputField()
+    answer: str = dspy.OutputField()
+
+
+def _live_lm(
     profile: LMProfile,
     *,
-    profile_name: str | None = None,
-    pytest_config: pytest.Config | None = None,
-) -> None:
+    profile_name: str | None,
+    pytest_config: pytest.Config | None,
+    client_timeout: int = LIVE_CALL_CLIENT_TIMEOUT_S,
+) -> dspy.LM:
+    """The profile's LM for one live call; skips when it cannot be reached."""
+
     display_name = profile_name or profile.model
     _emit_live_line(pytest_config, f"[live_llm] profile: {display_name}")
     _emit_live_line(pytest_config, f"[live_llm] endpoint: {profile.api_base}")
@@ -226,32 +267,48 @@ def run_live_profile_smoke(
 
     api_key = _resolve_api_key_or_skip(profile, pytest_config=pytest_config)
 
-    lm = build_lm(
+    return build_lm(
         api_base=profile.api_base,
         model=profile.model,
         api_key=api_key,
         request_kwargs=profile.request_kwargs,
         lm_transport=profile.lm_transport,
-        timeout=LIVE_CALL_CLIENT_TIMEOUT_S,
+        timeout=client_timeout,
         num_retries=0,
     )
+
+
+def _live_call(
+    call: Callable[[], Any],
+    *,
+    max_tokens: int,
+    pytest_config: pytest.Config | None,
+    client_timeout: int = LIVE_CALL_CLIENT_TIMEOUT_S,
+    hard_timeout: int = LIVE_CALL_HARD_TIMEOUT_S,
+) -> tuple[Any, dict[str, Any]]:
+    """Run one live call. Returns its result and the `stats` the run log
+    holds for the model's response."""
 
     _emit_live_line(
         pytest_config,
         "[live_llm] calling endpoint: "
-        f"client_timeout={LIVE_CALL_CLIENT_TIMEOUT_S}s "
-        f"hard_timeout={LIVE_CALL_HARD_TIMEOUT_S}s "
-        f"max_tokens={LIVE_CALL_MAX_TOKENS} retries=0",
+        f"client_timeout={client_timeout}s "
+        f"hard_timeout={hard_timeout}s "
+        f"max_tokens={max_tokens} retries=0",
+    )
+    records: list[dict[str, Any]] = []
+    callback = LMLoggingCallback(
+        logger=RLMLogger(log_dir=None, on_event=records.append)
     )
     try:
-        with live_call_deadline(
-            LIVE_CALL_HARD_TIMEOUT_S,
-            f"live LM profile smoke timed out after {LIVE_CALL_HARD_TIMEOUT_S}s",
+        with (
+            live_call_deadline(
+                hard_timeout,
+                f"live LM profile smoke timed out after {hard_timeout}s",
+            ),
+            dspy.context(callbacks=[callback]),
         ):
-            outputs = lm(
-                messages=[{"role": "user", "content": SMOKE_PROMPT}],
-                max_tokens=LIVE_CALL_MAX_TOKENS,
-            )
+            result = call()
     except TimeoutError as exc:
         _emit_live_line(pytest_config, f"[live_llm] fail: {exc}")
         pytest.fail(str(exc))
@@ -262,6 +319,28 @@ def run_live_profile_smoke(
         )
         raise
 
+    stats: dict[str, Any] = {}
+    for event in domain_events_from_otel_records(records):
+        if event.get("event_type") == "llm.response":
+            stats = dict(event.get("stats") or {})
+    _emit_live_line(pytest_config, f"[live_llm] logged stats: {stats!r}")
+    return result, stats
+
+
+def run_live_profile_smoke(
+    profile: LMProfile,
+    *,
+    profile_name: str | None = None,
+    pytest_config: pytest.Config | None = None,
+) -> None:
+    lm = _live_lm(profile, profile_name=profile_name, pytest_config=pytest_config)
+
+    outputs, stats = _live_call(
+        lambda: lm(SMOKE_PROMPT, max_tokens=LIVE_CALL_MAX_TOKENS),
+        max_tokens=LIVE_CALL_MAX_TOKENS,
+        pytest_config=pytest_config,
+    )
+
     rendered = _extract_text(outputs).strip()
 
     _emit_live_line(
@@ -270,3 +349,52 @@ def run_live_profile_smoke(
     )
 
     assert "rlmbenchy-ok" in rendered.lower()
+    # The run log reads token counts out of the provider's own response.
+    assert stats.get("prompt_tokens"), "run log holds no prompt token count"
+    assert stats.get("generated_tokens"), "run log holds no output token count"
+
+
+def run_live_profile_json_smoke(
+    profile: LMProfile,
+    *,
+    profile_name: str | None = None,
+    pytest_config: pytest.Config | None = None,
+) -> None:
+    """One real call in JSON adapter mode, which a run in `auto` mode falls
+    back to. DSPy picks the response format before the call: a strict schema
+    for a model LiteLLM lists as taking one, plain JSON mode otherwise. A
+    provider that refuses the format fails the call."""
+
+    lm = _live_lm(
+        profile,
+        profile_name=profile_name,
+        pytest_config=pytest_config,
+        client_timeout=LIVE_JSON_CALL_CLIENT_TIMEOUT_S,
+    )
+
+    def _predict() -> dspy.Prediction:
+        with dspy.context(lm=lm, adapter=build_adapter("json")):
+            return dspy.Predict(_SmokeAnswer)(
+                instruction=SMOKE_PROMPT,
+                config={"max_tokens": LIVE_JSON_CALL_MAX_TOKENS},
+            )
+
+    prediction, _stats = _live_call(
+        _predict,
+        max_tokens=LIVE_JSON_CALL_MAX_TOKENS,
+        pytest_config=pytest_config,
+        client_timeout=LIVE_JSON_CALL_CLIENT_TIMEOUT_S,
+        hard_timeout=LIVE_JSON_CALL_HARD_TIMEOUT_S,
+    )
+
+    response_format = last_response_format(lm)
+    _emit_live_line(
+        pytest_config,
+        f"[live_llm] response format: {_preview_text(repr(response_format))}",
+    )
+    _emit_live_line(
+        pytest_config,
+        f"[live_llm] output: {_preview_text(str(prediction.answer))!r}",
+    )
+
+    assert "rlmbenchy-ok" in str(prediction.answer).lower()

@@ -292,9 +292,21 @@ def fetch_openrouter_supported_parameters(model: str) -> set[str] | None:
     return _OPENROUTER_SUPPORTED_PARAMS_CACHE.get(model_lookup)
 
 
+# Settings under `[lm.request]` that DSPy and LiteLLM act on themselves. They
+# never reach the provider, so its parameter list has nothing to say on them.
+_CLIENT_SIDE_REQUEST_KEYS = frozenset(
+    {"num_retries", "timeout", "cache", "extra_headers"}
+)
+_TOKEN_LIMIT_NAMES = frozenset({"max_tokens", "max_completion_tokens"})
+
+
 def accepted_parameter_names(key: str) -> set[str]:
     if key == "reasoning":
         return {"reasoning", "reasoning_effort"}
+    if key in _TOKEN_LIMIT_NAMES:
+        # One limit under two names; the request carries whichever name the
+        # route takes.
+        return set(_TOKEN_LIMIT_NAMES)
     return {key}
 
 
@@ -333,7 +345,7 @@ def validate_supported_parameters_for_openrouter(
 
     unsupported: list[str] = []
     for key in request_params:
-        if key in ignore_unsupported_parameters:
+        if key in ignore_unsupported_parameters or key in _CLIENT_SIDE_REQUEST_KEYS:
             continue
         accepted = accepted_parameter_names(key)
         if not (accepted & supported):

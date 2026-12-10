@@ -1,4 +1,4 @@
-"""Pin the bundled NVIDIA Nemotron 3 Super profile and smoke-test it live.
+"""Pin the bundled NVIDIA Nemotron 3.5 Super VL profile and smoke-test it live.
 
 Layer A (always runs): parse the TOML profile and pin the intended endpoint,
 model, auth env var, and request defaults.
@@ -22,10 +22,14 @@ from rlmbenchy.workbench.config import LMProfile, load_lm_profile
 from tests.lm_profile_checks import (
     LIVE_CALL_CLIENT_TIMEOUT_S,
     LIVE_CALL_HARD_TIMEOUT_S,
+    last_provider_response,
     live_call_deadline,
+    runtime_context,
 )
 
-PROFILE_PATH = BUNDLED_LM_PROFILES_DIR / "model-nvidia-nemotron-3-super-120b-a12b.toml"
+PROFILE_PATH = (
+    BUNDLED_LM_PROFILES_DIR / "model-nvidia-nemotron-3.5-super-vl-120b-a12b.toml"
+)
 
 
 @pytest.fixture
@@ -35,7 +39,7 @@ def profile() -> LMProfile:
 
 def test_profile_identity(profile: LMProfile) -> None:
     assert profile.api_base == "https://integrate.api.nvidia.com/v1"
-    assert profile.model == "nvidia/nemotron-3-super-120b-a12b"
+    assert profile.model == "nvidia/nemotron-3.5-super-vl-120b-a12b"
     assert profile.api_key_env == "NVIDIA_API_KEY"
 
 
@@ -72,11 +76,6 @@ def _build_lm_from_profile(profile: LMProfile) -> dspy.LM:
         timeout=LIVE_CALL_CLIENT_TIMEOUT_S,
         num_retries=0,
     )
-
-
-def _last_raw_response(lm: dspy.LM) -> Any:
-    assert lm.history, "LM history should contain at least one entry after predict()"
-    return lm.history[-1].get("response")
 
 
 def _provider_reasoning_channel(response: Any) -> str:
@@ -138,7 +137,7 @@ def test_live_profile_smoke_surfaces_answer_and_reasoning(
                 LIVE_CALL_HARD_TIMEOUT_S,
                 f"live NVIDIA Nemotron profile smoke timed out after {LIVE_CALL_HARD_TIMEOUT_S}s",
             ),
-            dspy.context(lm=lm),
+            runtime_context(lm),
         ):
             pred = dspy.Predict(_AnswerSig)(
                 question=question,
@@ -148,7 +147,7 @@ def test_live_profile_smoke_surfaces_answer_and_reasoning(
             print(f"[live_llm] fail: {exc}")
         pytest.fail(str(exc))
 
-    reasoning = _provider_reasoning_channel(_last_raw_response(lm)).strip()
+    reasoning = _provider_reasoning_channel(last_provider_response(lm)).strip()
     with capsys.disabled():
         print(f"[live_llm] output: {str(pred.answer).strip()!r}")
         print(f"[live_llm] reasoning_chars: {len(reasoning)}")
