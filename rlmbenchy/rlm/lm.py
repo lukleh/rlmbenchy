@@ -22,7 +22,10 @@ from rlmbenchy.chatgpt_auth import (
     normalize_chatgpt_model_for_litellm,
     resolve_chatgpt_auth,
 )
-from rlmbenchy.litellm_responses import drain_litellm_responses_stream
+from rlmbenchy.litellm_responses import (
+    drain_litellm_responses_stream,
+    register_chatgpt_litellm_models,
+)
 from rlmbenchy.lm_config import VALID_LM_TRANSPORTS
 from rlmbenchy.runtime_config import (
     load_project_env,
@@ -71,6 +74,7 @@ class ChatGPTResponsesEngine:
         self.extra_headers = dict(extra_headers or {})
         self.timeout = timeout
         self.reasoning_summary = reasoning_summary
+        register_chatgpt_litellm_models()
 
     def __repr__(self) -> str:
         return f"{type(self).__name__}(api_base={self.api_base!r})"
@@ -188,38 +192,12 @@ def resolve_model_api_key(
     return ""
 
 
-def _send_reasoning_object_as_written(kwargs: dict[str, Any]) -> None:
-    """Send a profile's ``reasoning`` object to the provider untouched.
-
-    A profile's ``reasoning`` is the provider's own request field, such as
-    OpenRouter's ``{"enabled": true}``. DSPy reads the same key as its effort
-    dial and sends ``reasoning_effort`` in its place, which LiteLLM refuses
-    for every model it does not list as reasoning-capable. Carried in
-    ``extra_body``, the object reaches the request body as the profile wrote
-    it, and DSPy handles a signature's reasoning field as it does for a
-    profile without the setting: for a model with native reasoning it drops
-    the field from the prompt and asks for low effort. An object that turns
-    reasoning off keeps the field in the prompt instead, and no effort is
-    asked for.
-
-    This covers the settings an LM is built with, on LiteLLM's
-    OpenAI-compatible routes. A ``reasoning`` passed to one call is still
-    DSPy's effort dial, and an ``extra_body`` passed to one call replaces
-    the one built here.
-    """
-
-    extra_body = dict(kwargs.get("extra_body") or {})
-    if isinstance(kwargs.get("reasoning"), dict):
-        extra_body.setdefault("reasoning", kwargs.pop("reasoning"))
-        kwargs["extra_body"] = extra_body
-    # The object may also have been written under `extra_body` itself.
-    sent = extra_body.get("reasoning")
-    if isinstance(sent, dict) and (
-        sent.get("enabled") is False or sent.get("effort") in ("none", "off")
-    ):
-        # DSPy reads an effort of None as reasoning switched off: it keeps
-        # the reasoning field of a signature and sends no effort of its own.
-        kwargs.setdefault("reasoning_effort", None)
+# Arguments of ``dspy.LM`` that are not request settings. Written under
+# ``[lm.request]`` they would change how the LM is built without a word:
+# ``provider`` is DSPy's fine-tuning provider, not OpenRouter's routing table.
+_NOT_REQUEST_SETTINGS = ("provider", "engine", "async_engine", "model", "model_type")
+# A local server takes any key, and DSPy refuses to send none.
+_KEYLESS_SERVER_API_KEY = "not-needed"
 
 
 def build_lm(
@@ -231,15 +209,16 @@ def build_lm(
     lm_transport: str | None = None,
     **extra_kwargs: Any,
 ) -> dspy.LM:
+    """A ``dspy.LM`` for one profile, its request settings passed as written.
+
+    ``openrouter/...`` is a provider DSPy knows and goes to it as written.
+    Any other model is the id of a model on an OpenAI-compatible Chat
+    Completions server at ``api_base`` and reaches that server unchanged.
+    The ChatGPT subscription backend keeps its own transport.
+    """
     resolved_lm_transport = str(lm_transport or "auto").strip().lower() or "auto"
     if resolved_lm_transport not in VALID_LM_TRANSPORTS:
         raise ValueError(f"lm_transport must be one of {sorted(VALID_LM_TRANSPORTS)}.")
-
-    model_name = model if "/" in model else f"openai/{model}"
-    resolved_api_key = api_key
-    extra_headers = dict(extra_kwargs.pop("extra_headers", {}) or {})
-    model_type = extra_kwargs.pop("model_type", "chat")
-    use_chatgpt_responses_lm = False
 
     if is_chatgpt_official_api_base(api_base):
         raise RuntimeError(
@@ -247,26 +226,72 @@ def build_lm(
             f"Use {CHATGPT_CODEX_API_BASE!r} instead."
         )
 
-    if resolved_lm_transport == "chatgpt_responses":
-        if not is_chatgpt_api_base(api_base):
-            raise ValueError(
-                "lm_transport='chatgpt_responses' requires a ChatGPT api_base."
-            )
-        use_chatgpt_responses_lm = True
-        model_type = "responses"
-
     if is_chatgpt_api_base(api_base):
-        model_name = normalize_chatgpt_model_for_litellm(model_name)
-        chatgpt_auth = resolve_chatgpt_auth(api_base=api_base, api_key=api_key)
-        if chatgpt_auth is not None:
-            resolved_api_key = chatgpt_auth.access_token
-            default_headers = build_chatgpt_extra_headers(
-                api_base=api_base,
-                account_id=chatgpt_auth.account_id,
-            )
-            extra_headers = {**default_headers, **extra_headers}
-        use_chatgpt_responses_lm = True
-        model_type = "responses"
+        return _build_chatgpt_lm(
+            api_base=api_base,
+            model=model,
+            api_key=api_key,
+            request_kwargs=request_kwargs,
+            **extra_kwargs,
+        )
+    if resolved_lm_transport == "chatgpt_responses":
+        raise ValueError(
+            "lm_transport='chatgpt_responses' requires a ChatGPT api_base."
+        )
+
+    misplaced = [
+        name for name in _NOT_REQUEST_SETTINGS if name in (request_kwargs or {})
+    ]
+    if misplaced:
+        raise ValueError(
+            f"lm.request.{misplaced[0]} is not a request setting: `dspy.LM` reads "
+            "it as an argument of its own and would not send it."
+        )
+    kwargs: dict[str, Any] = {
+        "api_base": api_base,
+        "cache": False,
+        **(request_kwargs or {}),
+        **extra_kwargs,
+        # DSPy's native engine and nothing else: a setting it cannot send is
+        # refused by name on the first call, never handed to LiteLLM.
+        "engine": "lm15",
+    }
+    if model.startswith("openrouter/"):
+        # A provider DSPy knows: the model goes to it as written. Without a
+        # key DSPy names the environment variable it looked in.
+        if api_key:
+            kwargs["api_key"] = api_key
+        return dspy.LM(model, **kwargs)
+    # The `openai/` prefix is DSPy's name for the Chat Completions wire; what
+    # follows it is the provider's own model id.
+    kwargs["model_type"] = "chat"
+    return dspy.LM(
+        f"openai/{model}", api_key=api_key or _KEYLESS_SERVER_API_KEY, **kwargs
+    )
+
+
+def _build_chatgpt_lm(
+    *,
+    api_base: str,
+    model: str,
+    api_key: str,
+    request_kwargs: dict[str, Any] | None,
+    **extra_kwargs: Any,
+) -> dspy.LM:
+    extra_headers = dict(extra_kwargs.pop("extra_headers", {}) or {})
+    extra_kwargs.pop("model_type", None)
+    model_name = normalize_chatgpt_model_for_litellm(
+        model if "/" in model else f"openai/{model}"
+    )
+    resolved_api_key = api_key
+    chatgpt_auth = resolve_chatgpt_auth(api_base=api_base, api_key=api_key)
+    if chatgpt_auth is not None:
+        resolved_api_key = chatgpt_auth.access_token
+        default_headers = build_chatgpt_extra_headers(
+            api_base=api_base,
+            account_id=chatgpt_auth.account_id,
+        )
+        extra_headers = {**default_headers, **extra_headers}
 
     kwargs: dict[str, Any] = {
         "api_base": api_base,
@@ -279,43 +304,23 @@ def build_lm(
         kwargs.update(request_kwargs)
     kwargs.update(extra_kwargs)
 
-    if use_chatgpt_responses_lm:
-        # The backend rejects these. For a model name DSPy counts as an
-        # OpenAI reasoning model (`gpt-5` names, not `gpt-6`) DSPy would
-        # also refuse a sampling or length setting unless it has the one
-        # value OpenAI's public API takes.
-        for name in _CHATGPT_REJECTED_SETTINGS:
-            kwargs.pop(name, None)
-        # Client settings belong to the engine: DSPy refuses them on an LM
-        # that is built around a custom engine.
-        reasoning = kwargs.get("reasoning")
-        engine = ChatGPTResponsesEngine(
-            api_base=str(kwargs.pop("api_base")),
-            api_key=str(kwargs.pop("api_key")),
-            extra_headers=kwargs.pop("extra_headers", None),
-            timeout=kwargs.pop("timeout", None),
-            reasoning_summary=reasoning.get("summary")
-            if isinstance(reasoning, dict)
-            else None,
-        )
-        kwargs.pop("engine", None)
-        return dspy.LM(model_name, model_type=model_type, engine=engine, **kwargs)
-
-    # One engine for every profile: DSPy's default would route some profiles
-    # through its native engine and others through LiteLLM, depending on which
-    # request options they carry.
-    kwargs.setdefault("engine", "litellm")
-    _send_reasoning_object_as_written(kwargs)
-    if "max_completion_tokens" in kwargs:
-        # DSPy has one token limit, `max_tokens`, and sends it under the name
-        # each route takes. For an OpenAI reasoning model it crashes on the
-        # other spelling.
-        limit = kwargs.pop("max_completion_tokens")
-        if kwargs.get("max_tokens") is None:
-            kwargs["max_tokens"] = limit
-        elif limit is not None and limit != kwargs["max_tokens"]:
-            raise ValueError(
-                f"max_tokens ({kwargs['max_tokens']}) and max_completion_tokens "
-                f"({limit}) are one setting; set one of them."
-            )
-    return dspy.LM(model_name, model_type=model_type, **kwargs)
+    # The backend rejects these. For a model name DSPy counts as an
+    # OpenAI reasoning model (`gpt-5` names, not `gpt-6`) DSPy would
+    # also refuse a sampling or length setting unless it has the one
+    # value OpenAI's public API takes.
+    for name in _CHATGPT_REJECTED_SETTINGS:
+        kwargs.pop(name, None)
+    # Client settings belong to the engine: DSPy refuses them on an LM
+    # that is built around a custom engine.
+    reasoning = kwargs.get("reasoning")
+    engine = ChatGPTResponsesEngine(
+        api_base=str(kwargs.pop("api_base")),
+        api_key=str(kwargs.pop("api_key")),
+        extra_headers=kwargs.pop("extra_headers", None),
+        timeout=kwargs.pop("timeout", None),
+        reasoning_summary=reasoning.get("summary")
+        if isinstance(reasoning, dict)
+        else None,
+    )
+    kwargs.pop("engine", None)
+    return dspy.LM(model_name, model_type="responses", engine=engine, **kwargs)

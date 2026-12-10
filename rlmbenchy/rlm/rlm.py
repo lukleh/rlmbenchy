@@ -438,7 +438,7 @@ class RLM(dspy.Module):
                 dspy.OutputField(
                     desc="Think step-by-step: what do you know? What remains? Plan your next action."
                 ),
-                type_=dspy.Reasoning,
+                type_=str,
             )
             .append(
                 "code",

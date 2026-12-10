@@ -1,22 +1,17 @@
 """Characterize the ``_high`` OpenRouter gpt-oss-20b profile.
 
-Layer A (always runs): parses the TOML profile and pins the intended values
-for ``reasoning_effort``, ``include_reasoning``, and ``provider.sort`` so
-accidental edits surface as test failures. Also asserts that
-``reasoning_format`` is absent — that key is a llama.cpp server-side parsing
-directive with no documented effect on OpenRouter.
+Layer A (always runs): parses the TOML profile and pins the intended values so
+accidental edits surface as test failures.
 
 Layer B (marked ``live_llm``, skipped without an OPENROUTER_API_KEY in either
 the environment or the project ``.env``): builds a real ``dspy.LM`` from the
 profile, calls ``dspy.Predict`` with a signature whose outputs are
-``reasoning: dspy.Reasoning`` and ``code: str`` on a challenging combinatorics
-problem, and verifies that OpenRouter surfaces a separate reasoning channel
-(driven by ``include_reasoning=true`` + ``reasoning_effort=high``).
+``reasoning: str`` and ``code: str`` on a challenging combinatorics problem,
+and verifies that OpenRouter returns the model's own reasoning next to the
+answer (driven by ``reasoning = { effort = "high" }``).
 """
 
 from __future__ import annotations
-
-from typing import Any
 
 import dspy
 import pytest
@@ -27,7 +22,7 @@ from rlmbenchy.runtime_config import (
     resolve_openrouter_api_key,
 )
 from rlmbenchy.workbench.config import LMProfile, load_lm_profile
-from tests.lm_profile_checks import last_provider_response, runtime_context
+from tests.lm_profile_checks import last_provider_reasoning, runtime_context
 
 PROFILE_PATH = BUNDLED_LM_PROFILES_DIR / "model-openrouter-openai-gpt-oss-20b_high.toml"
 
@@ -55,15 +50,12 @@ def test_profile_identity(profile: LMProfile) -> None:
     assert profile.request_kwargs["top_p"] == 1.0
 
 
-def test_profile_enables_high_reasoning_and_price_routing(profile: LMProfile) -> None:
-    assert profile.request_kwargs["reasoning_effort"] == "high"
-    assert profile.request_kwargs["include_reasoning"] is True
-    assert profile.request_kwargs["provider"] == {"sort": "price"}
-    assert "reasoning_format" not in profile.request_kwargs, (
-        "reasoning_format is a llama.cpp server-only parameter and must not "
-        "appear on OpenRouter profiles"
-    )
-    assert "provider" in profile.ignore_unsupported_parameters
+def test_profile_asks_for_high_reasoning_effort(profile: LMProfile) -> None:
+    assert profile.request_kwargs == {
+        "temperature": 1.0,
+        "top_p": 1.0,
+        "reasoning": {"effort": "high"},
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -75,7 +67,7 @@ class _ReasoningCodeSig(dspy.Signature):
     """Given a problem, write Python code that solves it and prints the answer."""
 
     task: str = dspy.InputField(desc="The problem to solve")
-    reasoning: dspy.Reasoning = dspy.OutputField()
+    reasoning: str = dspy.OutputField()
     code: str = dspy.OutputField(
         desc=(
             "Python code that solves the task. "
@@ -99,37 +91,6 @@ def _build_lm_from_profile(profile: LMProfile) -> dspy.LM:
     )
 
 
-def _provider_reasoning_channel(response: Any) -> str:
-    """Concatenate reasoning text surfaced by the provider via
-    ``message.reasoning`` / ``message.reasoning_content``. Empty string means
-    no separate reasoning channel was returned."""
-    choices = (
-        getattr(response, "choices", None)
-        if not isinstance(response, dict)
-        else response.get("choices")
-    )
-    if not choices:
-        return ""
-    chunks: list[str] = []
-    for choice in choices:
-        message = (
-            getattr(choice, "message", None)
-            if not isinstance(choice, dict)
-            else choice.get("message")
-        )
-        if message is None:
-            continue
-        for attr in ("reasoning", "reasoning_content"):
-            value = (
-                getattr(message, attr, None)
-                if not isinstance(message, dict)
-                else message.get(attr)
-            )
-            if isinstance(value, str) and value.strip():
-                chunks.append(value)
-    return "\n".join(chunks)
-
-
 @pytest.mark.live_llm
 @pytest.mark.skipif(
     not resolve_openrouter_api_key(),
@@ -144,7 +105,7 @@ def test_high_surfaces_provider_reasoning_channel(
     with runtime_context(lm):
         pred = dspy.Predict(_ReasoningCodeSig)(task=TILING_PROBLEM)
 
-    channel = _provider_reasoning_channel(last_provider_response(lm))
+    channel = last_provider_reasoning(lm)
 
     with capsys.disabled():
         print("\n=== _high — provider reasoning channel (first 400 chars) ===")
@@ -155,5 +116,5 @@ def test_high_surfaces_provider_reasoning_channel(
 
     assert channel, (
         "expected _high profile to surface a reasoning channel "
-        "(driven by include_reasoning=true + reasoning_effort=high)"
+        "(driven by reasoning.effort=high)"
     )

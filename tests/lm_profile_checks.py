@@ -17,7 +17,7 @@ import pytest
 from rlmbenchy.chatgpt_auth import is_chatgpt_api_base, resolve_chatgpt_auth
 from rlmbenchy.logger.otel import domain_events_from_otel_records
 from rlmbenchy.logger.rlm_logger import RLMLogger
-from rlmbenchy.rlm._response_extraction import response_to_dict
+from rlmbenchy.rlm._response_extraction import extract_message
 from rlmbenchy.rlm.lm import build_lm
 from rlmbenchy.rlm.runtime import LMLoggingCallback, build_adapter
 from rlmbenchy.runtime_config import (
@@ -61,17 +61,9 @@ def assert_profile_identity(
 
 
 def assert_profile_request(
-    profile: LMProfile,
-    expected_request: dict[str, Any],
-    *,
-    supported_parameter_mode: str = "warn",
-    ignore_unsupported_parameters: tuple[str, ...] = (),
+    profile: LMProfile, expected_request: dict[str, Any]
 ) -> None:
     assert profile.request_kwargs == expected_request
-    assert profile.supported_parameter_mode == supported_parameter_mode
-    assert profile.ignore_unsupported_parameters == frozenset(
-        ignore_unsupported_parameters
-    )
 
 
 def assert_profile_parses(profile: LMProfile) -> None:
@@ -85,19 +77,13 @@ def runtime_context(lm: dspy.LM) -> Any:
     return dspy.context(lm=lm, adapter=build_adapter("auto"))
 
 
-def last_provider_response(lm: dspy.LM) -> dict[str, Any]:
-    """The provider's own response body for the LM's latest call."""
+def last_provider_reasoning(lm: dspy.LM) -> str:
+    """The reasoning the provider returned next to the LM's latest answer.
+    Empty when it returned none."""
 
     assert lm.history, "LM history should contain at least one entry after a call"
-    return response_to_dict(lm.history[-1].get("response"))
-
-
-def last_response_format(lm: dspy.LM) -> Any:
-    """The response format DSPy asked for in the LM's latest call."""
-
-    assert lm.history, "LM history should contain at least one entry after a call"
-    request = lm.history[-1].get("request")
-    return getattr(getattr(request, "config", None), "response_format", None)
+    message = extract_message(lm.history[-1].get("response")) or {}
+    return str(message.get("reasoning_content") or "")
 
 
 def _is_loopback_endpoint(api_base: str) -> bool:
@@ -361,9 +347,8 @@ def run_live_profile_json_smoke(
     pytest_config: pytest.Config | None = None,
 ) -> None:
     """One real call in JSON adapter mode, which a run in `auto` mode falls
-    back to. DSPy picks the response format before the call: a strict schema
-    for a model LiteLLM lists as taking one, plain JSON mode otherwise. A
-    provider that refuses the format fails the call."""
+    back to. DSPy asks these providers for no response format: the prompt
+    alone says the answer is a JSON object."""
 
     lm = _live_lm(
         profile,
@@ -387,11 +372,6 @@ def run_live_profile_json_smoke(
         hard_timeout=LIVE_JSON_CALL_HARD_TIMEOUT_S,
     )
 
-    response_format = last_response_format(lm)
-    _emit_live_line(
-        pytest_config,
-        f"[live_llm] response format: {_preview_text(repr(response_format))}",
-    )
     _emit_live_line(
         pytest_config,
         f"[live_llm] output: {_preview_text(str(prediction.answer))!r}",

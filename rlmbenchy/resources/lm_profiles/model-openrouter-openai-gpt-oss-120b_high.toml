@@ -1,4 +1,4 @@
-# Shared model profile: OpenRouter gpt-oss-120b with deepseek reasoning format.
+# Shared model profile: OpenRouter gpt-oss-120b with high reasoning effort.
 
 [lm]
 api_base = "https://openrouter.ai/api/v1"
@@ -7,10 +7,4 @@ model = "openrouter/openai/gpt-oss-120b"
 [lm.request]
 temperature = 1.0
 top_p = 1.0
-reasoning_effort = "high"
-include_reasoning = true
-provider = { sort = "price" }
-
-[lm.supported_params]
-# OpenRouter metadata omits the top-level routing `provider` field.
-ignore = ["provider"]
+reasoning = { effort = "high" }

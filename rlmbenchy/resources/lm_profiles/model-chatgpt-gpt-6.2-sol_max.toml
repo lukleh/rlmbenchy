@@ -9,6 +9,3 @@ transport = "chatgpt_responses"
 
 [lm.request]
 reasoning = { effort = "max" }
-
-[lm.supported_params]
-mode = "off"

@@ -7,6 +7,8 @@ from typing import Any
 
 import pytest
 
+from tests.lm_wire import NativeWire, install_native_wire
+
 _PYTEST_CONFIG: pytest.Config | None = None
 
 
@@ -111,3 +113,10 @@ def _block_external_network(
             f"Offline test tried to connect to {sorted(set(refused))}. Mark the "
             "test `live_llm` or replace the remote call with a fake."
         )
+
+
+@pytest.fixture
+def native_wire(monkeypatch: pytest.MonkeyPatch) -> NativeWire:
+    """The requests DSPy's native engine sends; none leaves the process."""
+
+    return install_native_wire(monkeypatch)

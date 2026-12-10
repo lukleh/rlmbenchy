@@ -16,7 +16,6 @@ from dspy.utils.exceptions import (
 )
 from litellm import ContextWindowExceededError as LitellmContextWindowExceededError
 
-from rlmbenchy.lm_config import validate_supported_parameters_for_openrouter
 from rlmbenchy.rlm.lm import ChatGPTResponsesEngine, build_lm, resolve_model_api_key
 from rlmbenchy.workbench.config import load_lm_profile
 
@@ -227,7 +226,7 @@ def test_build_lm_keeps_explicit_reasoning_field_for_chatgpt() -> None:
     assert lm_kwargs == {}
 
 
-def test_build_lm_routes_other_transports_through_litellm_engine() -> None:
+def test_build_lm_sends_an_openrouter_model_to_dspy_as_written() -> None:
     lm = build_lm(
         api_base="https://openrouter.ai/api/v1",
         model="openrouter/openai/gpt-oss-20b",
@@ -235,10 +234,45 @@ def test_build_lm_routes_other_transports_through_litellm_engine() -> None:
         request_kwargs={"temperature": 1.0},
     )
 
-    assert lm.engine == "litellm"
-    assert lm.model_type == "chat"
+    assert lm.model == "openrouter/openai/gpt-oss-20b"
+    # DSPy's native engine, which refuses instead of falling back to LiteLLM.
+    assert lm.engine == "lm15"
     assert lm.kwargs["api_base"] == "https://openrouter.ai/api/v1"
     assert lm.kwargs["temperature"] == 1.0
+    assert lm.cache is False
+
+
+@pytest.mark.parametrize(
+    "model", ["gpt-oss-20b", "nvidia/nemotron-3.5-super-vl-120b-a12b"]
+)
+def test_build_lm_takes_any_other_model_for_a_chat_completions_server(
+    model: str,
+) -> None:
+    lm = build_lm(
+        api_base="http://127.0.0.1:8001/v1",
+        model=model,
+        api_key="key-123",
+    )
+
+    assert lm.model == f"openai/{model}"
+    assert lm.engine == "lm15"
+    assert lm.model_type == "chat"
+    assert lm.kwargs["api_key"] == "key-123"
+
+
+@pytest.mark.parametrize("name", ["provider", "engine", "model_type"])
+def test_build_lm_refuses_a_dspy_lm_argument_among_the_request_settings(
+    name: str,
+) -> None:
+    """`dspy.LM` would take these for arguments of its own: `provider`, which
+    OpenRouter profiles used to carry, is its fine-tuning provider."""
+    with pytest.raises(ValueError, match=f"lm.request.{name} is not a request"):
+        build_lm(
+            api_base="https://openrouter.ai/api/v1",
+            model="openrouter/openai/gpt-oss-20b",
+            api_key="key-123",
+            request_kwargs={name: {"sort": "price"}},
+        )
 
 
 def test_build_lm_fails_fast_for_official_codex_shape() -> None:
@@ -259,110 +293,6 @@ def test_build_lm_rejects_chatgpt_responses_transport_for_non_chatgpt_api_base()
             model="openrouter/openai/gpt-oss-20b",
             api_key="",
             lm_transport="chatgpt_responses",
-        )
-
-
-def test_validate_supported_parameters_skips_non_openrouter_silently(capsys) -> None:
-    validate_supported_parameters_for_openrouter(
-        api_base="https://chatgpt.com/backend-api/codex",
-        model="chatgpt/gpt-6.2-sol",
-        supported_parameter_mode="warn",
-        ignore_unsupported_parameters=frozenset(),
-        request_params={"temperature": 1.0},
-    )
-
-    assert capsys.readouterr().out == ""
-
-
-def test_validate_supported_parameters_warns_on_stderr(
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    monkeypatch.setattr(
-        "rlmbenchy.lm_config.fetch_openrouter_supported_parameters",
-        lambda model: {"temperature"},
-    )
-
-    validate_supported_parameters_for_openrouter(
-        api_base="https://openrouter.ai/api/v1",
-        model="openrouter/openai/gpt-oss-20b",
-        supported_parameter_mode="warn",
-        ignore_unsupported_parameters=frozenset(),
-        request_params={"definitely_not_supported": 1},
-    )
-
-    captured = capsys.readouterr()
-    assert captured.out == ""
-    assert "validation_warning=unsupported parameters" in captured.err
-
-
-def test_validate_supported_parameters_error_mode_raises(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(
-        "rlmbenchy.lm_config.fetch_openrouter_supported_parameters",
-        lambda model: {"temperature"},
-    )
-
-    with pytest.raises(ValueError, match="unsupported parameters"):
-        validate_supported_parameters_for_openrouter(
-            api_base="https://openrouter.ai/api/v1",
-            model="openrouter/openai/gpt-oss-20b",
-            supported_parameter_mode="error",
-            ignore_unsupported_parameters=frozenset(),
-            request_params={"definitely_not_supported": 1},
-        )
-
-
-@pytest.mark.parametrize(
-    ("supported", "request_params"),
-    [
-        # DSPy and LiteLLM act on these themselves; no provider lists them.
-        ({"temperature"}, {"num_retries": 2}),
-        ({"temperature"}, {"timeout": 120, "cache": False}),
-        ({"temperature"}, {"extra_headers": {"X-Title": "bench"}}),
-        # One token limit under two names.
-        ({"max_tokens"}, {"max_completion_tokens": 2000}),
-        ({"max_completion_tokens"}, {"max_tokens": 2000}),
-    ],
-)
-def test_validate_supported_parameters_accepts_client_settings_and_limit_names(
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-    supported: set[str],
-    request_params: dict[str, object],
-) -> None:
-    monkeypatch.setattr(
-        "rlmbenchy.lm_config.fetch_openrouter_supported_parameters",
-        lambda model: supported,
-    )
-
-    validate_supported_parameters_for_openrouter(
-        api_base="https://openrouter.ai/api/v1",
-        model="openrouter/openai/gpt-oss-20b",
-        supported_parameter_mode="error",
-        ignore_unsupported_parameters=frozenset(),
-        request_params=dict(request_params),
-    )
-
-    assert capsys.readouterr().err == ""
-
-
-def test_validate_supported_parameters_still_refuses_an_unlisted_token_limit(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(
-        "rlmbenchy.lm_config.fetch_openrouter_supported_parameters",
-        lambda model: {"temperature"},
-    )
-
-    with pytest.raises(ValueError, match="max_tokens"):
-        validate_supported_parameters_for_openrouter(
-            api_base="https://openrouter.ai/api/v1",
-            model="openrouter/openai/gpt-oss-20b",
-            supported_parameter_mode="error",
-            ignore_unsupported_parameters=frozenset(),
-            request_params={"max_tokens": 2000, "num_retries": 2},
         )
 
 

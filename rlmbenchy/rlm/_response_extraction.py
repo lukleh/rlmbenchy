@@ -1,12 +1,11 @@
-"""Private helpers for extracting structured data from LLM responses.
+"""Private helpers that turn DSPy's canonical LM objects into log fields.
 
-These utilities normalise heterogeneous provider response formats (OpenAI,
-ChatGPT Responses API, LiteLLM, etc.) into consistent dicts consumed by
-:class:`LMLoggingCallback`.  Nothing here is part of the public API.
-
-DSPy hands callbacks and history its canonical ``dspy.lm15`` request and
-response objects. A canonical response keeps the provider's own body in
-``provider_data``; that body is what the provider-shape readers below work on.
+DSPy hands callbacks and history its ``dspy.lm15`` ``Request`` and ``Response``
+objects, whatever the provider. Everything here reads those. The provider's
+own response body, which a canonical response keeps in ``provider_data``, is
+logged whole and read for two things DSPy does not carry: a token count DSPy
+withheld and a cost the provider reported. Nothing here is part of the public
+API.
 """
 
 from __future__ import annotations
@@ -17,167 +16,12 @@ import json
 import re
 from typing import Any
 
-from dspy.clients.lm15_boundary import request_kwargs as request_to_sdk_kwargs
 from dspy.lm15 import Request, Response, TextPart, ThinkingPart
-
-from rlmbenchy.chatgpt_auth import (
-    extract_reasoning_text_from_responses_payload,
-    extract_text_from_responses_payload,
-)
 
 # As in DSPy's chat adapter, a field marker opens its line.
 _DSPY_OUTPUT_FIELD_RE = re.compile(
     r"^[ \t]*\[\[\s*##\s*([A-Za-z0-9_]+)\s*##\s*\]\]", re.MULTILINE
 )
-
-# ---------------------------------------------------------------------------
-# Low-level serialisation
-# ---------------------------------------------------------------------------
-
-
-def _canonical_response_to_dict(response: Response) -> dict[str, Any]:
-    """Chat-completion-shaped view of a canonical response without a provider body."""
-
-    parts = response.message.parts
-    message: dict[str, Any] = {
-        "role": response.message.role,
-        "content": "".join(part.text for part in parts if isinstance(part, TextPart)),
-    }
-    thinking = "".join(part.text for part in parts if isinstance(part, ThinkingPart))
-    if thinking:
-        message["reasoning_content"] = thinking
-    usage = response.usage
-    return {
-        "id": response.id,
-        "model": response.model,
-        "choices": [
-            {
-                "index": 0,
-                "finish_reason": response.finish_reason,
-                "message": message,
-            }
-        ],
-        "usage": {
-            "prompt_tokens": usage.input_tokens,
-            "completion_tokens": usage.output_tokens,
-            "total_tokens": usage.total_tokens,
-        },
-    }
-
-
-def response_to_dict(response: Any, *, _max_depth: int = 32) -> dict[str, Any]:
-    if isinstance(response, (list, tuple)) and response:
-        # DSPy records every candidate of an `n > 1` call; log the first one.
-        response = response[0]
-    if isinstance(response, Response):
-        provider_data = response.provider_data
-        response = (
-            provider_data
-            if isinstance(provider_data, dict) and provider_data
-            else _canonical_response_to_dict(response)
-        )
-
-    def _jsonish(value: Any, depth: int = 0) -> Any:
-        if depth > _max_depth:
-            return {}
-        if value is None or isinstance(value, (str, int, float, bool)):
-            return value
-        if isinstance(value, dict):
-            return {str(key): _jsonish(item, depth + 1) for key, item in value.items()}
-        if isinstance(value, (list, tuple)):
-            return [_jsonish(item, depth + 1) for item in value]
-        for method_name in ("model_dump", "to_dict", "dict"):
-            method = getattr(value, method_name, None)
-            if not callable(method):
-                continue
-            try:
-                dumped = method()
-            except TypeError:
-                continue
-            if isinstance(dumped, dict):
-                return _jsonish(dumped, depth + 1)
-        try:
-            attrs = vars(value)
-        except TypeError:
-            return {}
-        return {
-            key_str: _jsonish(item, depth + 1)
-            for key in attrs
-            if not (key_str := str(key)).startswith("_")
-            and not callable(item := attrs[key])
-        }
-
-    payload = _jsonish(response)
-    if isinstance(payload, dict):
-        return payload
-    return {}
-
-
-def mapping_to_dict(value: Any) -> dict[str, Any]:
-    if isinstance(value, dict):
-        return value
-    return response_to_dict(value)
-
-
-def response_attr_to_dict(response: Any, attr_name: str) -> dict[str, Any]:
-    if response is None:
-        return {}
-    try:
-        value = getattr(response, attr_name, None)
-    except Exception:
-        return {}
-    return mapping_to_dict(value)
-
-
-# ---------------------------------------------------------------------------
-# Primitive readers
-# ---------------------------------------------------------------------------
-
-
-def _coerce_number(value: Any, cast: Any) -> Any:
-    if isinstance(value, bool):
-        return None
-    if isinstance(value, (int, float)):
-        return cast(value)
-    if isinstance(value, str):
-        stripped = value.strip()
-        if not stripped:
-            return None
-        try:
-            return cast(stripped)
-        except ValueError:
-            return None
-    return None
-
-
-def read_object_float(response: Any, attrs: tuple[str, ...]) -> float | None:
-    if response is None:
-        return None
-    for attr in attrs:
-        try:
-            value = getattr(response, attr, None)
-        except Exception:
-            continue
-        coerced = _coerce_number(value, float)
-        if coerced is not None:
-            return coerced
-    return None
-
-
-def read_int(d: dict[str, Any], keys: tuple[str, ...]) -> int | None:
-    for key in keys:
-        coerced = _coerce_number(d.get(key), int)
-        if coerced is not None:
-            return coerced
-    return None
-
-
-def read_float(d: dict[str, Any], keys: tuple[str, ...]) -> float | None:
-    for key in keys:
-        coerced = _coerce_number(d.get(key), float)
-        if coerced is not None:
-            return coerced
-    return None
 
 
 def safe_optional_int(value: Any) -> int | None:
@@ -201,96 +45,6 @@ def safe_optional_int(value: Any) -> int | None:
 def coerce_count(value: Any) -> int:
     coerced = safe_optional_int(value)
     return 0 if coerced is None else coerced
-
-
-# ---------------------------------------------------------------------------
-# Response content extraction
-# ---------------------------------------------------------------------------
-
-
-def extract_lm_response_preview(
-    response: Any, *, _precomputed_dict: dict[str, Any] | None = None
-) -> str:
-    response_dict = (
-        _precomputed_dict
-        if _precomputed_dict is not None
-        else response_to_dict(response)
-    )
-    response_text = extract_text_from_responses_payload(response_dict)
-    if response_text:
-        return response_text
-
-    choices = response_dict.get("choices", [])
-    if not isinstance(choices, list) or not choices:
-        return ""
-
-    first = choices[0]
-    if not isinstance(first, dict):
-        return ""
-    message = first.get("message", {})
-    if not isinstance(message, dict):
-        return ""
-    content = message.get("content")
-    return str(content or "")
-
-
-def extract_lm_response_message(response: Any) -> dict[str, Any] | None:
-    response_dict = response_to_dict(response)
-    response_text = extract_text_from_responses_payload(response_dict)
-    if response_text:
-        message: dict[str, Any] = {
-            "role": "assistant",
-            "content": response_text,
-        }
-        # The field the model was asked to write is the reasoning of the
-        # step; the provider's summary stands in where there is no field.
-        reasoning = extract_dspy_output_field_text(response_text, "reasoning")
-        if not reasoning:
-            reasoning = extract_reasoning_text_from_responses_payload(response_dict)
-        if reasoning:
-            message["reasoning_content"] = reasoning
-        return message
-
-    choices = response_dict.get("choices", [])
-    if not isinstance(choices, list) or not choices:
-        return None
-
-    first = choices[0]
-    if not isinstance(first, dict):
-        return None
-    message = first.get("message", {})
-    if not isinstance(message, dict) or not message:
-        return None
-    return message
-
-
-def extract_lm_reasoning_text(response: Any) -> str | None:
-    response_dict = response_to_dict(response)
-    # The field the model was asked to write is the reasoning of the step. The
-    # provider's own reasoning stands in where the answer has no such field.
-    response_text = extract_lm_response_preview(
-        response, _precomputed_dict=response_dict
-    )
-    structured_reasoning = extract_dspy_output_field_text(response_text, "reasoning")
-    if structured_reasoning:
-        return structured_reasoning
-
-    responses_reasoning = extract_reasoning_text_from_responses_payload(response_dict)
-    if responses_reasoning:
-        return responses_reasoning
-
-    message = extract_lm_response_message(response)
-    if isinstance(message, dict):
-        for key in ("reasoning_content", "reasoning", "reasoning_text"):
-            value = message.get(key)
-            if isinstance(value, str) and value.strip():
-                return value
-
-    for key in ("reasoning_content", "reasoning", "reasoning_text"):
-        value = response_dict.get(key)
-        if isinstance(value, str) and value.strip():
-            return value
-    return None
 
 
 _XML_OPENING_TAG_RE = re.compile(r"<([A-Za-z_][A-Za-z0-9_]*)\s*>")
@@ -399,118 +153,112 @@ def extract_dspy_output_field_text(text: Any, field_name: str) -> str | None:
     return None
 
 
-def extract_lm_finish_reason(response: Any) -> str | None:
-    response_dict = response_to_dict(response)
-    status = str(response_dict.get("status") or "").strip()
-    if status:
-        return status
-    choices = response_dict.get("choices", [])
-    if not isinstance(choices, list) or not choices:
-        return None
-    first = choices[0]
-    if not isinstance(first, dict):
-        return None
-    finish_reason = first.get("finish_reason")
-    if finish_reason in (None, ""):
-        return None
-    return str(finish_reason)
-
-
 # ---------------------------------------------------------------------------
-# Token usage and cost
-# ---------------------------------------------------------------------------
-
-
-def extract_lm_token_usage(response: Any) -> dict[str, int | None]:
-    response_dict = response_to_dict(response)
-    usage = {}
-    for candidate in (
-        response_attr_to_dict(response, "usage"),
-        mapping_to_dict(response_dict.get("usage")),
-    ):
-        if candidate:
-            usage = candidate
-            break
-
-    prompt_tokens = read_int(usage, ("prompt_tokens", "input_tokens"))
-    generated_tokens = read_int(usage, ("completion_tokens", "output_tokens"))
-    total_tokens = read_int(usage, ("total_tokens",))
-    if (
-        total_tokens is None
-        and prompt_tokens is not None
-        and generated_tokens is not None
-    ):
-        total_tokens = prompt_tokens + generated_tokens
-    return {
-        "prompt_tokens": prompt_tokens,
-        "generated_tokens": generated_tokens,
-        "total_tokens": total_tokens,
-    }
-
-
-def extract_lm_cost(response: Any) -> float | None:
-    response_dict = response_to_dict(response)
-    object_cost = read_object_float(response, ("cost", "response_cost"))
-    if object_cost is not None:
-        return object_cost
-
-    for candidate in (
-        response_dict,
-        response_attr_to_dict(response, "usage"),
-        mapping_to_dict(response_dict.get("usage")),
-        response_attr_to_dict(response, "_hidden_params"),
-        mapping_to_dict(response_dict.get("_hidden_params")),
-    ):
-        cost = read_float(candidate, ("cost", "response_cost"))
-        if cost is not None:
-            return cost
-    return None
-
-
-# ---------------------------------------------------------------------------
-# Compact logging-oriented extraction API
+# What LMLoggingCallback logs about one call
 #
-# LMLoggingCallback depends on this narrow surface. Each helper takes what
-# the callback actually has at the point of call: a response object (may be
-# None on error), a history entry (may be None if DSPy didn't record one),
-# and in one case the DSPy `outputs` for a preview fallback.
-#
-# Internally these dispatch to the provider-shape helpers above
-# (OpenAI-style choices, ChatGPT Responses output arrays, DSPy history).
+# Each helper takes what the callback has at the point of call: the response
+# DSPy recorded (None on error; a tuple of candidates for an `n > 1` call), the
+# history entry (None if DSPy recorded none), and in one case the DSPy
+# `outputs` for a preview fallback.
 # ---------------------------------------------------------------------------
 
-_EMPTY_TOKEN_USAGE = {
-    "prompt_tokens": None,
-    "generated_tokens": None,
-    "total_tokens": None,
-}
+
+def _first(response: Any) -> Response | None:
+    if isinstance(response, (list, tuple)) and response:
+        # DSPy records every candidate of an `n > 1` call; log the first one.
+        response = response[0]
+    return response if isinstance(response, Response) else None
 
 
-def _empty_token_usage() -> dict[str, int | None]:
-    return dict(_EMPTY_TOKEN_USAGE)
+def _text(response: Response, part_type: type[TextPart | ThinkingPart]) -> str:
+    return "".join(
+        part.text for part in response.message.parts if isinstance(part, part_type)
+    )
 
 
-def _has_token_usage(usage: dict[str, int | None]) -> bool:
-    return usage["prompt_tokens"] is not None or usage["generated_tokens"] is not None
-
-
-def _with_provider_counts(
-    usage: dict[str, int | None], response: Response
-) -> dict[str, int | None]:
-    """Fill the counts DSPy withheld with the provider's own.
-
-    DSPy drops a count the provider's numbers contradict: the output count
-    when its reasoning part is larger, the input count when its cached part is
-    larger, both when the total is not their sum. Providers do send such
-    numbers, and the count they bill is the one they sent.
-    """
+def _provider_usage(response: Response) -> dict[str, Any]:
     provider_data = response.provider_data
-    if not isinstance(provider_data, dict):
-        return usage
-    reported = extract_lm_token_usage({"usage": provider_data.get("usage")})
+    usage = provider_data.get("usage") if isinstance(provider_data, dict) else None
+    return usage if isinstance(usage, dict) else {}
+
+
+def response_to_dict(response: Any) -> dict[str, Any]:
+    """The provider's own response body, or a chat-shaped view without one."""
+
+    first = _first(response)
+    if first is None:
+        return {}
+    provider_data = first.provider_data
+    if isinstance(provider_data, dict) and provider_data:
+        return provider_data
+    message = extract_message(first) or {}
+    usage = first.usage
     return {
-        key: reported[key] if value is None else value for key, value in usage.items()
+        "id": first.id,
+        "model": first.model,
+        "choices": [
+            {"index": 0, "finish_reason": first.finish_reason, "message": message}
+        ],
+        "usage": {
+            "prompt_tokens": usage.input_tokens,
+            "completion_tokens": usage.output_tokens,
+            "total_tokens": usage.total_tokens,
+        },
     }
+
+
+def extract_preview(response: Any, outputs: Any = None) -> str:
+    """The answer text of the response. Falls back to DSPy outputs."""
+
+    first = _first(response)
+    preview = _text(first, TextPart) if first is not None else ""
+    return preview or lm_outputs_preview(outputs)
+
+
+def extract_reasoning(response: Any) -> str | None:
+    """The reasoning of the step.
+
+    The `reasoning` field the model was asked to write is the reasoning of
+    the step. The provider's own reasoning stands in where the answer has no
+    such field.
+    """
+
+    first = _first(response)
+    if first is None:
+        return None
+    written = extract_dspy_output_field_text(_text(first, TextPart), "reasoning")
+    return written or _text(first, ThinkingPart).strip() or None
+
+
+def extract_message(response: Any) -> dict[str, Any] | None:
+    """The assistant message, with the provider's own reasoning next to it."""
+
+    first = _first(response)
+    if first is None:
+        return None
+    message: dict[str, Any] = {
+        "role": first.message.role,
+        "content": _text(first, TextPart),
+    }
+    thinking = _text(first, ThinkingPart)
+    if thinking:
+        message["reasoning_content"] = thinking
+    return message
+
+
+def extract_finish_reason(response: Any) -> str | None:
+    first = _first(response)
+    if first is None or not first.finish_reason:
+        return None
+    return str(first.finish_reason)
+
+
+def _count(usage: dict[str, Any], keys: tuple[str, ...]) -> int | None:
+    for key in keys:
+        value = usage.get(key)
+        if isinstance(value, int) and not isinstance(value, bool):
+            return value
+    return None
 
 
 def extract_usage(
@@ -519,71 +267,94 @@ def extract_usage(
 ) -> dict[str, int | None]:
     """Return `{prompt_tokens, generated_tokens, total_tokens}` for logging.
 
-    Preference: the usage DSPy recorded for this call in its history entry,
-    then the response's own usage. DSPy's record is the per-call truth: it is
-    empty for a cache hit and sums the candidates of an `n > 1` call, while the
-    response keeps the usage of the original, single completion.
+    DSPy's history entry is the per-call record: it is empty for a cache hit
+    and sums the candidates of an `n > 1` call. Without one the response's own
+    usage is read. DSPy withholds a count the provider's other numbers
+    contradict: the output count when its reasoning part is larger, the input
+    count when its cached part is larger, both when the total is not their
+    sum. Providers do send such numbers, and the count they bill is the one
+    they sent, so the provider's own number fills a withheld count.
     """
-    if isinstance(history_entry, dict):
-        usage_dict = history_entry.get("usage")
-        if isinstance(usage_dict, dict):
-            usage = extract_lm_token_usage({"usage": usage_dict})
-            if usage_dict and isinstance(response, Response):
-                return _with_provider_counts(usage, response)
+
+    first = _first(response)
+    recorded = history_entry.get("usage") if isinstance(history_entry, dict) else None
+    if isinstance(recorded, dict):
+        usage = {
+            "prompt_tokens": _count(recorded, ("prompt_tokens",)),
+            "generated_tokens": _count(recorded, ("completion_tokens",)),
+            "total_tokens": _count(recorded, ("total_tokens",)),
+        }
+        if not recorded:
             return usage
-    if response is not None:
-        usage = extract_lm_token_usage(response)
-        if _has_token_usage(usage):
-            return usage
-    return _empty_token_usage()
+    elif first is not None:
+        usage = {
+            "prompt_tokens": first.usage.input_tokens,
+            "generated_tokens": first.usage.output_tokens,
+            "total_tokens": first.usage.total_tokens,
+        }
+    else:
+        return {"prompt_tokens": None, "generated_tokens": None, "total_tokens": None}
+
+    reported = _provider_usage(response) if isinstance(response, Response) else {}
+    for name, keys in (
+        ("prompt_tokens", ("prompt_tokens", "input_tokens")),
+        ("generated_tokens", ("completion_tokens", "output_tokens")),
+        ("total_tokens", ("total_tokens",)),
+    ):
+        if usage[name] is None:
+            usage[name] = _count(reported, keys)
+    prompt_tokens, generated_tokens = usage["prompt_tokens"], usage["generated_tokens"]
+    if (
+        usage["total_tokens"] is None
+        and prompt_tokens is not None
+        and generated_tokens is not None
+    ):
+        usage["total_tokens"] = prompt_tokens + generated_tokens
+    return usage
 
 
 def extract_cost(
     response: Any, history_entry: dict[str, Any] | None = None
 ) -> float | None:
-    """Return the provider-reported cost in USD, or None if unknown.
+    """Return the cost of the call in USD, or None if unknown.
 
-    Only consults the call's own responses: no history fallback, no
-    estimation. A call DSPy answered from its cache was not billed; DSPy
-    records it with empty usage, and it gets no cost here.
+    The provider's own figure where it reports one (OpenRouter's
+    `usage.cost`), else the estimate DSPy recorded for the call, if it made
+    one. A call DSPy answered from its cache was not billed; DSPy records it
+    with empty usage, and it gets no cost here.
     """
+
     if response is None:
         return None
-    if isinstance(history_entry, dict) and history_entry.get("usage") == {}:
+    entry = history_entry if isinstance(history_entry, dict) else {}
+    if entry.get("usage") == {}:
         return None
-    if isinstance(response, (list, tuple)):
-        # Every candidate of an `n > 1` call is a billed completion.
-        costs = [
-            cost for item in response if (cost := extract_lm_cost(item)) is not None
-        ]
-        return sum(costs) if costs else None
-    return extract_lm_cost(response)
+    # Every candidate of an `n > 1` call is a billed completion.
+    candidates = response if isinstance(response, (list, tuple)) else [response]
+    reported = [
+        float(cost)
+        for item in candidates
+        if isinstance(item, Response)
+        and isinstance(cost := _provider_usage(item).get("cost"), (int, float))
+        and not isinstance(cost, bool)
+    ]
+    if reported:
+        return sum(reported)
+    estimate = entry.get("cost")
+    if isinstance(estimate, (int, float)) and not isinstance(estimate, bool):
+        return float(estimate)
+    return None
 
 
-def extract_finish_reason(response: Any) -> str | None:
-    if response is None:
-        return None
-    return extract_lm_finish_reason(response)
+def adaptations_to_dicts(history_entry: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """What DSPy changed or dropped on the way to the provider, as plain data."""
 
-
-def extract_preview(response: Any, outputs: Any = None) -> str:
-    """Short text preview of the response. Falls back to DSPy outputs."""
-    preview = extract_lm_response_preview(response) if response is not None else ""
-    if preview:
-        return preview
-    return lm_outputs_preview(outputs)
-
-
-def extract_reasoning(response: Any) -> str | None:
-    if response is None:
-        return None
-    return extract_lm_reasoning_text(response)
-
-
-def extract_message(response: Any) -> dict[str, Any] | None:
-    if response is None:
-        return None
-    return extract_lm_response_message(response)
+    entry = history_entry if isinstance(history_entry, dict) else {}
+    return [
+        dataclasses.asdict(item, dict_factory=_without_empty_values)
+        for item in entry.get("adaptations") or ()
+        if dataclasses.is_dataclass(item) and not isinstance(item, type)
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -793,56 +564,23 @@ def _plain(value: Any) -> Any:
     return value
 
 
-# Options whose shape in a request differs from the way DSPy holds them, and
-# the request fields that carry them.
-_RESHAPED_OPTIONS = ("reasoning", "response_format")
-_RESHAPED_REQUEST_FIELDS = ("reasoning", "reasoning_effort", "response_format", "text")
-
-
-def _reshaped_options_as_sent(request: Request, model_type: str) -> dict[str, Any]:
-    """A request's reasoning setting and response format, spelled as sent.
-
-    DSPy holds one reasoning dial. A chat request carries it as
-    ``reasoning_effort``, a Responses request as a ``reasoning`` object. A
-    response format is nested differently in each of the two as well.
-    """
-
-    config = request.config
-    held = {
-        name: _plain(value)
-        for name in _RESHAPED_OPTIONS
-        if (value := getattr(config, name)) is not None
-    }
-    if not held:
-        return {}
-    try:
-        sent = request_to_sdk_kwargs(request, model_type)
-    except Exception:
-        # DSPy spells out chat, text, and Responses requests only. For an LM
-        # of another model type the log keeps the options as DSPy holds them.
-        return held
-    return {key: sent[key] for key in _RESHAPED_REQUEST_FIELDS if key in sent}
-
-
-def request_options(request: Request, model_type: str = "chat") -> dict[str, Any]:
-    """Generation options a canonical DSPy request carries.
+def request_options(request: Request) -> dict[str, Any]:
+    """Generation options a canonical DSPy request carries, as DSPy holds them.
 
     An adapter folds every per-call option into the request, so this is where
     the effective temperature, token limit, reasoning setting, and response
-    format of a call are found.
+    format of a call are found. The names and shapes are DSPy's own, the same
+    for every provider; the provider may get them spelled differently.
     """
 
     config = request.config
     options: dict[str, Any] = {}
     for field in dataclasses.fields(config):
         value = getattr(config, field.name)
-        if field.name == "extensions" or field.name in _RESHAPED_OPTIONS:
-            continue
-        if value is None or value == ():
+        if field.name == "extensions" or value is None or value == ():
             continue
         options[field.name] = _plain(value)
     options.update(config.extensions or {})
-    options.update(_reshaped_options_as_sent(request, model_type))
     return options
 
 

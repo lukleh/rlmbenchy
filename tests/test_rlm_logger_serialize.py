@@ -17,10 +17,10 @@ def test_serialize_value_emits_sets_as_sorted_lists() -> None:
 
 
 def test_serialize_value_handles_nested_frozenset_in_dict() -> None:
-    payload = {"lm": {"ignore_unsupported_parameters": frozenset({"reasoning_effort"})}}
+    payload = {"lm": {"skipped_settings": frozenset({"reasoning_effort"})}}
 
     assert _serialize_value(payload) == {
-        "lm": {"ignore_unsupported_parameters": ["reasoning_effort"]}
+        "lm": {"skipped_settings": ["reasoning_effort"]}
     }
 
 
@@ -31,7 +31,7 @@ def test_log_metadata_preserves_frozenset_structure_in_written_log(
     metadata = {
         "config": {
             "lm": {
-                "ignore_unsupported_parameters": frozenset({"temperature"}),
+                "skipped_settings": frozenset({"temperature"}),
             },
         },
     }
@@ -44,15 +44,11 @@ def test_log_metadata_preserves_frozenset_structure_in_written_log(
     assert entry["schema_name"] == "rlmbenchy_otel"
     assert entry["record_type"] == "log"
     assert entry["event_name"] == "rlmbenchy.run.started"
-    assert entry["body"]["data"]["config"]["lm"]["ignore_unsupported_parameters"] == [
-        "temperature"
-    ]
+    assert entry["body"]["data"]["config"]["lm"]["skipped_settings"] == ["temperature"]
 
     domain_event = domain_events_from_otel_records([entry])[0]
     assert domain_event["event_type"] == "run.started"
-    assert domain_event["data"]["config"]["lm"]["ignore_unsupported_parameters"] == [
-        "temperature"
-    ]
+    assert domain_event["data"]["config"]["lm"]["skipped_settings"] == ["temperature"]
 
 
 def test_logger_writes_spans_and_metrics(tmp_path: Path) -> None:

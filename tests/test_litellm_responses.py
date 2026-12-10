@@ -1,10 +1,16 @@
 from __future__ import annotations
 
+import subprocess
+import sys
 from dataclasses import dataclass
 
+import pytest
 from pydantic import BaseModel
 
-from rlmbenchy.litellm_responses import drain_litellm_responses_stream
+from rlmbenchy.litellm_responses import (
+    drain_litellm_responses_stream,
+    register_chatgpt_litellm_models,
+)
 
 
 @dataclass
@@ -180,3 +186,35 @@ def test_drain_litellm_responses_stream_normalizes_pydantic_completed_response()
 
     assert response["output"][0]["content"][0]["text"] == "hello"
     assert response["model"] == "test-model"
+
+
+@pytest.mark.parametrize("model", ["gpt-5.5", "gpt-6.2-sol"])
+def test_chatgpt_models_are_registered_in_litellm_model_map(model: str) -> None:
+    """The ChatGPT transport adds the models LiteLLM's pinned data predates."""
+    register_chatgpt_litellm_models()
+
+    import litellm
+    from litellm.utils import supports_native_streaming, supports_reasoning
+
+    assert model in litellm.model_cost
+    assert litellm.model_cost[model]["litellm_provider"] == "openai"
+    assert supports_native_streaming(model, None) is True
+    assert supports_reasoning(model, None) is True
+
+
+def test_registering_chatgpt_models_prints_no_litellm_provider_warnings() -> None:
+    script = (
+        "from rlmbenchy.litellm_responses import register_chatgpt_litellm_models\n"
+        "register_chatgpt_litellm_models()\n"
+        "print('ok')\n"
+    )
+
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        capture_output=True,
+        check=True,
+        text=True,
+    )
+
+    assert result.stdout.strip() == "ok"
+    assert "could not pre-load" not in result.stderr

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from rlmbenchy import _litellm_bootstrap as _litellm_bootstrap
+from rlmbenchy import _model_metadata as _model_metadata
 
 if TYPE_CHECKING:
     from rlmbenchy.logger import RLMLogger, VerbosePrinter

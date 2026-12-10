@@ -1,9 +1,9 @@
 """What each bundled LM profile puts on the wire.
 
-DSPy and LiteLLM each rewrite request options on the way to the provider. These
-tests run the real ``build_lm`` -> DSPy -> LiteLLM path and stop at the HTTP
-client. A profile setting that is dropped, renamed, or refused therefore fails
-here instead of in a paid live run.
+DSPy rewrites request options on the way to the provider, and so does LiteLLM
+for the ChatGPT profiles. These tests run the real ``build_lm`` -> DSPy path
+and stop at the HTTP transport. A profile setting that is dropped, renamed, or
+refused therefore fails here instead of in a paid live run.
 """
 
 from __future__ import annotations
@@ -31,46 +31,101 @@ from rlmbenchy.rlm.runtime import LMLoggingCallback, build_adapter
 from rlmbenchy.rlm.types import RLMRunConfig
 from rlmbenchy.workbench.config import LMProfile, load_lm_profile
 from tests.lm_profile_checks import PROFILE_PATHS
+from tests.lm_wire import (
+    PROVIDER_REASONING,
+    NativeWire,
+    answer_for,
+    system_text,
+)
 
-_PROFILES = {path: load_lm_profile(path) for path in PROFILE_PATHS}
-_LITELLM_PROFILES = [
-    pytest.param(profile, id=path.stem)
-    for path, profile in _PROFILES.items()
-    if not is_chatgpt_api_base(profile.api_base)
-]
+_PROFILES = {path.stem: load_lm_profile(path) for path in PROFILE_PATHS}
 _CHATGPT_PROFILES = [
-    pytest.param(profile, id=path.stem)
-    for path, profile in _PROFILES.items()
+    pytest.param(profile, id=stem)
+    for stem, profile in _PROFILES.items()
     if is_chatgpt_api_base(profile.api_base)
 ]
 
-_OPENROUTER_QWEN3_14B = next(
-    path for path in _PROFILES if path.stem == "model-openrouter-qwen-qwen3-14b"
-)
-
 # The workbench runner adds a seed to the request settings of every profile.
 _SEED = 7
-# Request fields that DSPy and LiteLLM add on their own.
-_TRANSPORT_FIELDS = {"model", "messages", "n", "usage"}
+_OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
+_QWEN = {"temperature": 0.6, "top_p": 0.95, "reasoning": {"effort": "medium"}}
+_GEMMA = {"temperature": 1.0, "top_p": 0.95, "reasoning": {"effort": "medium"}}
+_GPT_OSS = {"temperature": 1.0, "top_p": 1.0, "reasoning": {"effort": "high"}}
+# Every profile on DSPy's native engine: the URL its requests go to and the
+# whole request body next to the prompt, the model id included. A plain prompt
+# call, a step in `auto` adapter mode and a step in `json` adapter mode all
+# send exactly this.
+_NATIVE_WIRE: dict[str, tuple[str, dict[str, Any]]] = {
+    "model-openrouter-google-gemma-4-26b-a4b_thinking": (
+        _OPENROUTER_URL,
+        {"model": "google/gemma-4-26b-a4b-it", **_GEMMA},
+    ),
+    "model-openrouter-google-gemma-4-31b_thinking": (
+        _OPENROUTER_URL,
+        {"model": "google/gemma-4-31b-it", **_GEMMA},
+    ),
+    "model-openrouter-openai-gpt-oss-120b_high": (
+        _OPENROUTER_URL,
+        {"model": "openai/gpt-oss-120b", **_GPT_OSS},
+    ),
+    "model-openrouter-openai-gpt-oss-20b_high": (
+        _OPENROUTER_URL,
+        {"model": "openai/gpt-oss-20b", **_GPT_OSS},
+    ),
+    "model-openrouter-qwen-qwen3-14b": (
+        _OPENROUTER_URL,
+        {"model": "qwen/qwen3-14b", **_QWEN},
+    ),
+    "model-openrouter-qwen-qwen3.5-27b_thinking": (
+        _OPENROUTER_URL,
+        {"model": "qwen/qwen3.5-27b", **_QWEN},
+    ),
+    "model-openrouter-qwen-qwen3.5-35b-a3b_thinking": (
+        _OPENROUTER_URL,
+        {"model": "qwen/qwen3.5-35b-a3b", **_QWEN},
+    ),
+    "model-nvidia-nemotron-3.5-super-vl-120b-a12b": (
+        "https://integrate.api.nvidia.com/v1/chat/completions",
+        {
+            "model": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+            "temperature": 1.0,
+            "top_p": 0.95,
+        },
+    ),
+    "model-local-gpt-oss-20b": (
+        "http://127.0.0.1:8001/v1/chat/completions",
+        {
+            "model": "gpt-oss-20b",
+            "temperature": 1.0,
+            "top_p": 1.0,
+            # DSPy's name for `max_tokens` on a Chat Completions server.
+            "max_completion_tokens": 1024,
+        },
+    ),
+}
+_NATIVE_PROFILES = [
+    pytest.param(stem, id=stem)
+    for stem, profile in _PROFILES.items()
+    if not is_chatgpt_api_base(profile.api_base)
+]
+_OPENROUTER_QWEN3_14B = "model-openrouter-qwen-qwen3-14b"
+_OPENROUTER = {
+    "api_base": "https://openrouter.ai/api/v1",
+    "model": "openrouter/qwen/qwen3-14b",
+}
+_LOCAL_SERVER = {"api_base": "http://127.0.0.1:8001/v1", "model": "gpt-oss-20b"}
+
 # Every field of a ChatGPT Responses request.
 _CHATGPT_FIELDS = {"model", "instructions", "input", "reasoning", "stream", "store"}
-_COMPLETION_TEXT = (
-    "[[ ## reasoning ## ]]\nInspect first.\n\n"
-    "[[ ## code ## ]]\n```python\nprint(1)\n```\n\n"
-    "[[ ## completed ## ]]"
-)
-_JSON_COMPLETION_TEXT = json.dumps(
-    {"reasoning": "Inspect first.", "code": "```python\nprint(1)\n```"}
-)
 # Settings that say where a request goes and who sends it, not what it asks.
 _CONNECTION_SETTINGS = {"api_base", "api_key", "extra_headers"}
 
 
 class _Action(dspy.Signature):
-    """Write the next REPL step."""
+    """Write the next REPL step. Its fields are those of the RLM action."""
 
     variables_info: str = dspy.InputField()
-    reasoning: dspy.Reasoning = dspy.OutputField()
+    reasoning: str = dspy.OutputField()
     code: str = dspy.OutputField()
 
 
@@ -116,88 +171,35 @@ def _responses_stream(request: httpx.Request, text: str) -> httpx.Response:
     )
 
 
-def _system_text(body: dict[str, Any]) -> str:
-    """The system prompt of a chat request."""
-
-    parts: list[str] = []
-    for message in body["messages"]:
-        if message["role"] != "system":
-            continue
-        content = message["content"]
-        if isinstance(content, str):
-            parts.append(content)
-        else:
-            parts.extend(part.get("text", "") for part in content)
-    return "".join(parts)
-
-
-def _answer(instructions: str, plain: str) -> str:
-    """An answer the adapter that wrote ``instructions`` can parse."""
-
-    if "Outputs will be a JSON object" in instructions:
-        return _JSON_COMPLETION_TEXT
-    if "[[ ## " in instructions:
-        return _COMPLETION_TEXT
-    return plain
-
-
-class _Wire:
-    """What reached the HTTP client."""
-
-    def __init__(self) -> None:
-        self.bodies: list[dict[str, Any]] = []
-        self.headers: list[httpx.Headers] = []
-        # The token counts a chat completion reports.
-        self.usage: dict[str, Any] = {
-            "prompt_tokens": 5,
-            "completion_tokens": 3,
-            "total_tokens": 8,
-        }
-
-
 @pytest.fixture
-def wire(monkeypatch: pytest.MonkeyPatch) -> _Wire:
-    """The HTTP requests LiteLLM sends; none leaves the process."""
+def wire(native_wire: NativeWire, monkeypatch: pytest.MonkeyPatch) -> NativeWire:
+    """The requests of both transports; none leaves the process.
 
-    sent = _Wire()
-    bodies = sent.bodies
+    DSPy's native engine is answered by ``native_wire``. The ChatGPT
+    transport sends through LiteLLM's HTTP client, which is answered here and
+    recorded in the same lists.
+    """
 
     def _send(
         self: httpx.Client, request: httpx.Request, **kwargs: Any
     ) -> httpx.Response:
         del self, kwargs
         body = json.loads(request.content)
-        bodies.append(body)
-        sent.headers.append(request.headers)
-        if request.url.path.endswith("/responses"):
-            return _responses_stream(request, _answer(body["instructions"], "ok"))
-        completion = {
-            "id": "chatcmpl_1",
-            "object": "chat.completion",
-            "created": 1,
-            "model": body["model"],
-            "choices": [
-                {
-                    "index": 0,
-                    "finish_reason": "stop",
-                    "message": {
-                        "role": "assistant",
-                        "content": _answer(_system_text(body), _COMPLETION_TEXT),
-                        "reasoning_content": "Provider-side thoughts.",
-                    },
-                }
-            ],
-            "usage": sent.usage,
-        }
-        return httpx.Response(200, json=completion, request=request)
+        native_wire.urls.append(str(request.url))
+        native_wire.bodies.append(body)
+        native_wire.headers.append(dict(request.headers))
+        if native_wire.status != 200:
+            error = {"error": {"message": "refused", "code": native_wire.status}}
+            return httpx.Response(native_wire.status, json=error, request=request)
+        return _responses_stream(request, answer_for(body["instructions"]))
 
     monkeypatch.setattr(httpx.Client, "send", _send)
-    return sent
+    return native_wire
 
 
 @pytest.fixture
-def sent_bodies(wire: _Wire) -> list[dict[str, Any]]:
-    """JSON bodies of the HTTP requests LiteLLM sends."""
+def sent_bodies(wire: NativeWire) -> list[dict[str, Any]]:
+    """JSON bodies of the HTTP requests that were sent."""
 
     return wire.bodies
 
@@ -223,6 +225,14 @@ def _request_log() -> tuple[LMLoggingCallback, list[dict[str, Any]]]:
     return callback, records
 
 
+def _events(records: list[dict[str, Any]], event_type: str) -> list[dict[str, Any]]:
+    return [
+        event
+        for event in domain_events_from_otel_records(records)
+        if event.get("event_type") == event_type
+    ]
+
+
 def _logged_options(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The generation options of each logged request."""
 
@@ -232,112 +242,105 @@ def _logged_options(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
             for key, value in event["data"]["request_kwargs"].items()
             if key not in _CONNECTION_SETTINGS
         }
-        for event in domain_events_from_otel_records(records)
-        if event.get("event_type") == "llm.request"
+        for event in _events(records, "llm.request")
     ]
 
 
-def _expected_settings(profile: LMProfile) -> dict[str, Any]:
-    settings = {**profile.request_kwargs, "seed": _SEED}
-    # `dspy.LM` reads `provider` as its own routing argument, so OpenRouter's
-    # provider preferences have never reached the request body.
-    settings.pop("provider", None)
-    return settings
+def _call(lm: dspy.LM, call: str, **options: Any) -> Any:
+    """A plain prompt call, or one step in the named adapter mode."""
+
+    if call == "prompt":
+        return lm("hello", **options)
+    with dspy.context(lm=lm, adapter=build_adapter(call)):
+        return dspy.Predict(_Action)(variables_info="none", config=options)
 
 
-def _assert_settings_sent(body: dict[str, Any], settings: dict[str, Any]) -> None:
-    sent = dict(body)
-    if "max_tokens" in settings and "max_tokens" not in sent:
-        # DSPy names the limit `max_completion_tokens`; LiteLLM renames it
-        # back for the providers that only take `max_tokens`.
-        sent["max_tokens"] = sent.pop("max_completion_tokens")
-    assert {key: sent.get(key) for key in settings} == settings
+def test_every_bundled_profile_has_its_wire_pinned() -> None:
+    """A new bundled profile has to say what it sends: a native profile in
+    `_NATIVE_WIRE`, a ChatGPT profile through the tests of that transport."""
+    assert _NATIVE_PROFILES
+    assert _CHATGPT_PROFILES
+    assert {param.values[0] for param in _NATIVE_PROFILES} == set(_NATIVE_WIRE)
+    assert len(_NATIVE_PROFILES) + len(_CHATGPT_PROFILES) == len(PROFILE_PATHS)
+    assert all(isinstance(path, Path) for path in PROFILE_PATHS)
 
 
-@pytest.mark.parametrize("profile", _LITELLM_PROFILES)
-def test_prompt_call_sends_profile_settings_as_written(
-    profile: LMProfile, sent_bodies: list[dict[str, Any]]
-) -> None:
-    """The `llm_query` path: a plain prompt call carries exactly the profile's
-    request settings, with nothing invented next to them."""
-    settings = _expected_settings(profile)
-
-    outputs = _build(profile)("hello")
-
-    assert outputs
-    (body,) = sent_bodies
-    _assert_settings_sent(body, settings)
-    extra = set(body) - set(settings) - _TRANSPORT_FIELDS
-    assert extra <= {"max_completion_tokens"}, f"unexpected request fields: {extra}"
-    assert body.get("n", 1) == 1
-
-
-@pytest.mark.parametrize("profile", _LITELLM_PROFILES)
-def test_adapter_call_sends_profile_settings_as_written(
-    profile: LMProfile, sent_bodies: list[dict[str, Any]]
-) -> None:
-    """The RLM action path: a signature with a reasoning field, formatted by
-    the runtime's adapter."""
-    settings = _expected_settings(profile)
-
-    with dspy.context(lm=_build(profile), adapter=build_adapter("auto")):
-        prediction = dspy.Predict(_Action)(variables_info="none")
-
-    assert "print(1)" in prediction.code
-    (body,) = sent_bodies
-    _assert_settings_sent(body, settings)
-    # For a model LiteLLM lists as reasoning-capable, DSPy turns the reasoning
-    # field into a native request and asks for low effort unless the profile
-    # names one.
-    extra = set(body) - set(settings) - _TRANSPORT_FIELDS
-    assert extra <= {"max_completion_tokens", "reasoning_effort"}
-    if "reasoning_effort" in extra:
-        assert body["reasoning_effort"] == "low"
-
-
-@pytest.mark.parametrize("profile", _LITELLM_PROFILES)
-def test_adapter_call_options_override_profile_settings(
-    profile: LMProfile, sent_bodies: list[dict[str, Any]]
-) -> None:
-    settings = {**_expected_settings(profile), "temperature": 0.25, "max_tokens": 321}
-
-    with dspy.context(lm=_build(profile), adapter=build_adapter("auto")):
-        dspy.Predict(_Action)(
-            variables_info="none", config={"temperature": 0.25, "max_tokens": 321}
-        )
-
-    (body,) = sent_bodies
-    _assert_settings_sent(body, settings)
-
-
-@pytest.mark.parametrize("profile", _LITELLM_PROFILES)
+@pytest.mark.parametrize("stem", _NATIVE_PROFILES)
 @pytest.mark.parametrize("call", ["prompt", "auto", "json"])
-def test_request_log_shows_the_options_that_were_sent(
-    profile: LMProfile, call: str, sent_bodies: list[dict[str, Any]]
+def test_profile_request_is_the_pinned_one(
+    stem: str, call: str, wire: NativeWire
 ) -> None:
-    """`llm.request` lists the generation options of a call under the names
-    and in the shapes the provider got them: a reasoning setting, a response
-    format, and extra body fields included. Only the token limit keeps the
-    profile's name for it."""
-    lm = _build(profile)
+    """The `llm_query` path, the RLM action path and its JSON form: each
+    sends the profile's settings and the run seed to the profile's endpoint
+    under the provider's own model id, with nothing invented next to them.
+    The JSON adapter asks for no `response_format`."""
+    url, body = _NATIVE_WIRE[stem]
+
+    result = _call(_build(_PROFILES[stem]), call)
+
+    assert result
+    assert wire.urls == [url]
+    assert wire.options() == {**body, "seed": _SEED}
+    assert wire.headers[0]["authorization"] == "Bearer test-key"
+
+
+@pytest.mark.parametrize("stem", _NATIVE_PROFILES)
+def test_step_prompt_asks_every_model_for_a_reasoning_field(
+    stem: str, wire: NativeWire
+) -> None:
+    """The reasoning of a step is the text the model writes in the field it
+    is asked for, whatever reasoning the provider returns next to it and
+    whatever DSPy knows about the model. The provider's own reasoning stays
+    in the run log."""
     callback, records = _request_log()
 
-    with dspy.context(
-        lm=lm,
-        adapter=build_adapter("auto" if call == "prompt" else call),
-        callbacks=[callback],
-    ):
-        if call == "prompt":
-            lm("hello")
-        else:
-            dspy.Predict(_Action)(variables_info="none")
+    with dspy.context(callbacks=[callback]):
+        prediction = _call(_build(_PROFILES[stem]), "auto")
 
-    (body,) = sent_bodies
-    (logged,) = _logged_options(records)
-    sent = {key: value for key, value in body.items() if key not in _TRANSPORT_FIELDS}
-    if "max_tokens" in logged and "max_tokens" not in sent:
-        sent["max_tokens"] = sent.pop("max_completion_tokens")
-    assert logged == sent
+    assert "[[ ## reasoning ## ]]" in system_text(wire.bodies[0])
+    assert prediction.reasoning == "Inspect first."
+    (response,) = _events(records, "llm.response")
+    assert response["data"]["reasoning_text"] == "Inspect first."
+    assert response["data"]["response_message"]["reasoning_content"] == (
+        PROVIDER_REASONING
+    )
+    assert response["data"]["finish_reason"] == "stop"
+
+
+@pytest.mark.parametrize("stem", _NATIVE_PROFILES)
+def test_adapter_call_options_override_profile_settings(
+    stem: str, wire: NativeWire
+) -> None:
+    _call(_build(_PROFILES[stem]), "auto", temperature=0.25, max_tokens=321)
+
+    sent = wire.options()
+    assert sent["temperature"] == 0.25
+    limit = "max_tokens" if "openrouter" in stem else "max_completion_tokens"
+    assert sent[limit] == 321
+    assert sent["seed"] == _SEED
+
+
+@pytest.mark.parametrize("stem", _NATIVE_PROFILES)
+@pytest.mark.parametrize("call", ["prompt", "auto", "json"])
+def test_request_log_shows_the_options_as_dspy_holds_them(
+    stem: str, call: str, wire: NativeWire
+) -> None:
+    """`llm.request` lists the generation options of a call under DSPy's own
+    names, the same for every provider: the token limit is `max_tokens` and
+    the reasoning setting an object, however the provider gets them. DSPy
+    adds a reasoning summary to the object, which Chat Completions servers
+    are not sent."""
+    profile = _PROFILES[stem]
+    expected = {**profile.request_kwargs, "seed": _SEED}
+    if "reasoning" in expected:
+        expected["reasoning"] = {**expected["reasoning"], "summary": "auto"}
+    callback, records = _request_log()
+
+    with dspy.context(callbacks=[callback]):
+        _call(_build(profile), call)
+
+    assert len(wire.bodies) == 1
+    assert _logged_options(records) == [expected]
 
 
 @pytest.mark.parametrize(
@@ -369,26 +372,19 @@ def test_request_log_shows_the_options_that_were_sent(
 )
 @pytest.mark.parametrize("call", ["prompt", "auto"])
 def test_response_log_keeps_token_counts_that_do_not_add_up(
-    usage: dict[str, Any], call: str, wire: _Wire
+    usage: dict[str, Any], call: str, wire: NativeWire
 ) -> None:
     """A provider's token counts do not always agree with each other; the
     first case here came back from OpenRouter. DSPy withholds a count the
     others contradict. The run log keeps what the provider reported."""
     wire.usage = usage
-    lm = _build(_PROFILES[_OPENROUTER_QWEN3_14B])
     callback, records = _request_log()
 
-    with dspy.context(lm=lm, adapter=build_adapter("auto"), callbacks=[callback]):
-        if call == "prompt":
-            lm("hello")
-        else:
-            dspy.Predict(_Action)(variables_info="none")
+    with dspy.context(callbacks=[callback]):
+        _call(_build(_PROFILES[_OPENROUTER_QWEN3_14B]), call)
 
-    (stats,) = [
-        event["stats"]
-        for event in domain_events_from_otel_records(records)
-        if event.get("event_type") == "llm.response"
-    ]
+    (response,) = _events(records, "llm.response")
+    stats = response["stats"]
     assert {
         key: stats[key] for key in ("prompt_tokens", "generated_tokens", "total_tokens")
     } == {
@@ -398,219 +394,190 @@ def test_response_log_keeps_token_counts_that_do_not_add_up(
     }
 
 
-@pytest.mark.parametrize("profile", _LITELLM_PROFILES)
-def test_step_reasoning_is_the_text_the_model_was_asked_to_write(
-    profile: LMProfile, sent_bodies: list[dict[str, Any]]
+@pytest.mark.parametrize("call", ["prompt", "auto"])
+def test_response_log_holds_the_cost_the_provider_reported(
+    call: str, wire: NativeWire
 ) -> None:
-    """Asked for a `reasoning` field, the model's own text is the reasoning of
-    the step, whatever hidden reasoning the provider returns next to it. DSPy
-    3.2.1 took the hidden reasoning then. For a model LiteLLM lists as
-    reasoning-capable DSPy asks for no such field and takes the provider's."""
-    with dspy.context(lm=_build(profile), adapter=build_adapter("auto")):
-        prediction = dspy.Predict(_Action)(variables_info="none")
+    """OpenRouter reports what a call cost in `usage.cost`."""
+    wire.usage = {**wire.usage, "cost": 0.000123}
+    callback, records = _request_log()
 
-    (body,) = sent_bodies
-    asked_for_field = "[[ ## reasoning ## ]]" in _system_text(body)
-    assert str(prediction.reasoning) == (
-        "Inspect first." if asked_for_field else "Provider-side thoughts."
-    )
+    with dspy.context(callbacks=[callback]):
+        _call(_build(_PROFILES[_OPENROUTER_QWEN3_14B]), call)
+
+    (response,) = _events(records, "llm.response")
+    assert response["stats"]["cost_usd"] == 0.000123
 
 
-@pytest.mark.parametrize(
-    "model",
-    [
-        # LiteLLM lists the second model as reasoning-capable, not the first.
-        "openrouter/qwen/qwen3-14b",
-        "openrouter/qwen/qwen3.5-27b",
-    ],
-)
-@pytest.mark.parametrize(
-    "reasoning",
-    [
-        {"enabled": True},
-        {"enabled": False},
-        {"effort": "high"},
-        {"effort": "none"},
-        {"max_tokens": 2000},
-        {"effort": "high", "exclude": True},
-    ],
-)
-def test_reasoning_object_reaches_the_provider_as_written(
-    model: str, reasoning: dict[str, Any], sent_bodies: list[dict[str, Any]]
+@pytest.mark.parametrize("stem", _NATIVE_PROFILES)
+def test_response_log_holds_no_cost_the_provider_did_not_report(
+    stem: str, wire: NativeWire
 ) -> None:
-    """`reasoning` is the provider's own request field. DSPy would read it as
-    an effort dial and send `reasoning_effort`, which LiteLLM refuses for a
-    model it does not list as reasoning-capable."""
-    lm = build_lm(
-        api_base="https://openrouter.ai/api/v1",
-        model=model,
-        api_key="test-key",
-        request_kwargs={"reasoning": dict(reasoning)},
-        num_retries=0,
-    )
+    """No price table stands in: DSPy has no price for these models either."""
+    callback, records = _request_log()
 
-    lm("hello")
+    with dspy.context(callbacks=[callback]):
+        _call(_build(_PROFILES[stem]), "prompt")
 
-    (body,) = sent_bodies
-    assert body["reasoning"] == reasoning
-    assert "reasoning_effort" not in body
+    (response,) = _events(records, "llm.response")
+    assert "cost_usd" not in response["stats"]
 
 
-@pytest.mark.parametrize(
-    "model", ["openrouter/qwen/qwen3-14b", "openrouter/qwen/qwen3.5-27b"]
-)
-@pytest.mark.parametrize("reasoning", [{"enabled": False}, {"effort": "none"}])
-@pytest.mark.parametrize("written_under", ["reasoning", "extra_body"])
-def test_reasoning_object_that_turns_reasoning_off_is_honoured_on_a_step(
-    model: str,
-    reasoning: dict[str, Any],
-    written_under: str,
-    sent_bodies: list[dict[str, Any]],
+@pytest.mark.parametrize("effort", ["low", "medium", "high", "xhigh", "max"])
+def test_reasoning_effort_reaches_each_kind_of_server(
+    effort: str, wire: NativeWire
 ) -> None:
-    """The RLM action path. With reasoning turned off the model has to write
-    its reasoning as a field, and DSPy must not ask for an effort of its own
-    next to the object. For a reasoning-capable model it used to do both."""
-    lm = build_lm(
-        api_base="https://openrouter.ai/api/v1",
-        model=model,
-        api_key="test-key",
-        request_kwargs=(
-            {"reasoning": dict(reasoning)}
-            if written_under == "reasoning"
-            else {"extra_body": {"reasoning": dict(reasoning)}}
-        ),
-        num_retries=0,
-    )
-
-    with dspy.context(lm=lm, adapter=build_adapter("auto")):
-        dspy.Predict(_Action)(variables_info="none")
-    lm("hello")
-
-    step, prompt_call = sent_bodies
-    for body in (step, prompt_call):
-        assert body["reasoning"] == reasoning
-        assert "reasoning_effort" not in body
-    assert "[[ ## reasoning ## ]]" in _system_text(step)
-
-
-@pytest.mark.parametrize(
-    "reasoning", [{"enabled": True}, {"effort": "high"}, {"max_tokens": 2000}]
-)
-def test_reasoning_object_that_keeps_reasoning_on_gets_low_effort_on_a_step(
-    reasoning: dict[str, Any], sent_bodies: list[dict[str, Any]]
-) -> None:
-    """Unchanged from DSPy 3.2.1: for a reasoning-capable model a step asks
-    for low effort next to the object, unless the profile names an effort."""
-    lm = build_lm(
-        api_base="https://openrouter.ai/api/v1",
-        model="openrouter/qwen/qwen3.5-27b",
-        api_key="test-key",
-        request_kwargs={"reasoning": dict(reasoning)},
-        num_retries=0,
-    )
-
-    with dspy.context(lm=lm, adapter=build_adapter("auto")):
-        dspy.Predict(_Action)(variables_info="none")
-
-    (body,) = sent_bodies
-    assert body["reasoning"] == reasoning
-    assert body["reasoning_effort"] == "low"
-    assert "[[ ## reasoning ## ]]" not in _system_text(body)
-
-
-def test_explicit_extra_body_reasoning_wins_over_reasoning_setting(
-    sent_bodies: list[dict[str, Any]],
-) -> None:
-    lm = build_lm(
-        api_base="https://openrouter.ai/api/v1",
-        model="openrouter/qwen/qwen3-14b",
-        api_key="test-key",
-        request_kwargs={
-            "reasoning": {"enabled": True},
-            "extra_body": {"reasoning": {"enabled": False}, "transforms": []},
-        },
-        num_retries=0,
-    )
-
-    lm("hello")
-
-    (body,) = sent_bodies
-    assert body["reasoning"] == {"enabled": False}
-    assert body["transforms"] == []
-
-
-@pytest.mark.parametrize("limit", ["max_tokens", "max_completion_tokens"])
-@pytest.mark.parametrize(
-    "model", ["openrouter/openai/gpt-5.5", "openrouter/qwen/qwen3-14b"]
-)
-def test_token_limit_is_sent_alike_under_either_name(
-    limit: str, model: str, sent_bodies: list[dict[str, Any]]
-) -> None:
-    """`max_tokens` and `max_completion_tokens` are one setting. DSPy alone
-    crashes on the second for an OpenAI reasoning model such as `gpt-5.5`."""
-    lm = build_lm(
-        api_base="https://openrouter.ai/api/v1",
-        model=model,
-        api_key="test-key",
-        request_kwargs={"temperature": 1.0, limit: 32000},
-        num_retries=0,
-    )
-
-    lm("hello")
-
-    (body,) = sent_bodies
-    assert body["max_completion_tokens"] == 32000
-    assert "max_tokens" not in body
-
-
-@pytest.mark.parametrize(
-    "model", ["openrouter/openai/gpt-5.5", "openrouter/qwen/qwen3-14b"]
-)
-def test_token_limit_written_under_both_names(
-    model: str, sent_bodies: list[dict[str, Any]]
-) -> None:
-    """The same limit twice is one limit. Two different limits are refused
-    when the LM is built, with a message that names both."""
-
-    def build(limit: int) -> dspy.LM:
-        return build_lm(
-            api_base="https://openrouter.ai/api/v1",
-            model=model,
+    """OpenRouter gets the effort as its `reasoning` object, any other Chat
+    Completions server as `reasoning_effort`."""
+    for endpoint in (_OPENROUTER, _LOCAL_SERVER):
+        build_lm(
             api_key="test-key",
-            request_kwargs={
-                "temperature": 1.0,
-                "max_tokens": 32000,
-                "max_completion_tokens": limit,
-            },
+            request_kwargs={"reasoning": {"effort": effort}},
             num_retries=0,
-        )
+            **endpoint,
+        )("hello")
 
-    build(32000)("hello")
-    (body,) = sent_bodies
-    assert body["max_completion_tokens"] == 32000
-    assert "max_tokens" not in body
+    openrouter, local = wire.bodies
+    assert openrouter["reasoning"] == {"effort": effort}
+    assert "reasoning_effort" not in openrouter
+    assert local["reasoning_effort"] == effort
+    assert "reasoning" not in local
 
-    with pytest.raises(ValueError, match=r"32000.*max_completion_tokens \(64000\)"):
-        build(64000)
+
+def test_reasoning_can_be_turned_off(wire: NativeWire) -> None:
+    for endpoint in (_OPENROUTER, _LOCAL_SERVER):
+        build_lm(
+            api_key="test-key",
+            request_kwargs={"reasoning": {"enabled": False}},
+            num_retries=0,
+            **endpoint,
+        )("hello")
+
+    openrouter, local = wire.bodies
+    assert openrouter["reasoning"] == {"enabled": False}
+    assert local["reasoning_effort"] == "none"
 
 
 @pytest.mark.parametrize(
     "setting",
-    [{"temperature": 0.6}, {"max_tokens": 8000}, {"max_completion_tokens": 8000}],
+    [
+        {"include_reasoning": True},
+        {"chat_template_kwargs": {"enable_thinking": True}},
+        {"reasoning_format": "deepseek"},
+        {"usage": {"include": True}},
+        {"extra_body": {"transforms": []}},
+        {"extra_headers": {"X-Title": "rlmbenchy"}},
+        {"no_such_setting": 1},
+    ],
+    ids=lambda setting: next(iter(setting)),
 )
-def test_gpt5_profile_that_dspy_refuses_fails_at_build(
-    setting: dict[str, Any],
+@pytest.mark.parametrize("endpoint", [_OPENROUTER, _LOCAL_SERVER], ids=["or", "local"])
+@pytest.mark.parametrize("call", ["prompt", "auto"])
+def test_setting_dspy_cannot_send_fails_the_first_call_by_name(
+    setting: dict[str, Any], endpoint: dict[str, str], call: str, wire: NativeWire
 ) -> None:
-    """DSPy takes every `gpt-5` name for an OpenAI reasoning model and checks
-    its temperature and token limit, with a message that says so."""
-    with pytest.raises(dspy.LMConfigurationError, match="reasoning models require"):
-        build_lm(
-            api_base="https://openrouter.ai/api/v1",
-            model="openrouter/openai/gpt-5.5",
-            api_key="test-key",
-            request_kwargs=setting,
-            num_retries=0,
-        )
+    """DSPy's native engine refuses a request setting it has no place for,
+    and nothing is sent. The error names the setting. On LiteLLM such a
+    setting went into the request body unchecked."""
+    (name,) = setting
+    lm = build_lm(api_key="test-key", request_kwargs=setting, num_retries=0, **endpoint)
+
+    with pytest.raises(dspy.LMUnsupportedFeatureError, match=name):
+        _call(lm, call)
+
+    assert wire.bodies == []
+
+
+@pytest.mark.parametrize("endpoint", [_OPENROUTER, _LOCAL_SERVER], ids=["or", "local"])
+def test_top_k_is_not_sent_and_the_response_log_says_so(
+    endpoint: dict[str, str], wire: NativeWire
+) -> None:
+    """DSPy has a `top_k` setting, and the Chat Completions wire has no
+    field for it. DSPy drops it and records that with the response."""
+    lm = build_lm(
+        api_key="test-key", request_kwargs={"top_k": 20}, num_retries=0, **endpoint
+    )
+    callback, records = _request_log()
+
+    with dspy.context(callbacks=[callback]):
+        _call(lm, "auto")
+
+    assert "top_k" not in wire.bodies[0]
+    (response,) = _events(records, "llm.response")
+    (adaptation,) = response["data"]["adaptations"]
+    assert adaptation["field"] == "config.top_k"
+    assert adaptation["action"] == "dropped"
+    assert adaptation["asked"] == 20
+
+
+def test_local_server_without_a_key_is_sent_a_placeholder(wire: NativeWire) -> None:
+    """DSPy refuses to send a request without a key, and a local server
+    takes any."""
+    build_lm(api_key="", num_retries=0, **_LOCAL_SERVER)("hello")
+
+    assert wire.headers[0]["authorization"] == "Bearer not-needed"
+
+
+def test_openrouter_without_a_key_fails_with_the_variable_to_set(
+    wire: NativeWire, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    lm = build_lm(api_key="", num_retries=0, **_OPENROUTER)
+
+    with pytest.raises(dspy.LMError, match="OPENROUTER_API_KEY"):
+        lm("hello")
+
+    assert wire.bodies == []
+
+
+def test_request_log_lists_the_tools_of_a_prompt_call_as_sent(
+    wire: NativeWire,
+) -> None:
+    tools = [
+        {
+            "type": "function",
+            "function": {
+                "name": "lookup",
+                "description": "Look a word up.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"word": {"type": "string"}},
+                    "required": ["word"],
+                },
+            },
+        }
+    ]
+    lm = build_lm(api_key="test-key", num_retries=0, **_OPENROUTER)
+    callback, records = _request_log()
+
+    with dspy.context(callbacks=[callback]):
+        lm("hello", tools=tools, tool_choice="auto")
+
+    (body,) = wire.bodies
+    (logged,) = _logged_options(records)
+    assert logged["tools"] == tools
+    assert logged["tool_choice"] == body["tool_choice"] == "auto"
+    assert [tool["function"]["name"] for tool in body["tools"]] == ["lookup"]
+
+
+@pytest.mark.parametrize("call", ["prompt", "auto"])
+def test_request_log_omits_a_default_the_call_cleared(
+    call: str, wire: NativeWire
+) -> None:
+    lm = build_lm(
+        api_key="test-key",
+        request_kwargs={"temperature": 0.3, "top_p": 0.9},
+        num_retries=0,
+        **_OPENROUTER,
+    )
+    callback, records = _request_log()
+
+    with dspy.context(callbacks=[callback]):
+        _call(lm, call, temperature=None)
+
+    (body,) = wire.bodies
+    assert "temperature" not in body
+    assert _logged_options(records) == [{"top_p": 0.9}]
 
 
 @pytest.fixture
@@ -675,7 +642,7 @@ def test_chatgpt_transport_drops_sampling_and_length_settings(
 
 @pytest.mark.parametrize("call", ["prompt", "auto"])
 def test_chatgpt_request_carries_the_codex_account(
-    call: str, wire: _Wire, monkeypatch: pytest.MonkeyPatch
+    call: str, wire: NativeWire, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Every ChatGPT request names the Codex account and this client. The
     backend refuses a request without them."""
@@ -767,41 +734,6 @@ def test_chatgpt_profile_instructions_replace_the_system_prompt_of_a_step(
     assert _logged_options(records) == [
         {"reasoning": {"effort": "low"}, "instructions": "Answer in French."}
     ]
-
-
-def test_request_log_lists_the_tools_of_a_prompt_call_as_sent(
-    sent_bodies: list[dict[str, Any]],
-) -> None:
-    tools = [
-        {
-            "type": "function",
-            "function": {
-                "name": "lookup",
-                "description": "Look a word up.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {"word": {"type": "string"}},
-                    "required": ["word"],
-                },
-            },
-        }
-    ]
-    lm = build_lm(
-        api_base="https://openrouter.ai/api/v1",
-        model="openrouter/qwen/qwen3-14b",
-        api_key="test-key",
-        num_retries=0,
-    )
-    callback, records = _request_log()
-
-    with dspy.context(callbacks=[callback]):
-        lm("hello", tools=tools, tool_choice="auto")
-
-    (body,) = sent_bodies
-    (logged,) = _logged_options(records)
-    assert logged["tools"] == tools
-    assert logged["tool_choice"] == body["tool_choice"] == "auto"
-    assert [tool["function"]["name"] for tool in body["tools"]] == ["lookup"]
 
 
 @pytest.mark.usefixtures("no_codex_auth")
@@ -929,59 +861,6 @@ def test_chatgpt_request_log_shows_the_options_of_every_profile(
 
 
 @pytest.mark.parametrize("call", ["prompt", "auto"])
-@pytest.mark.parametrize("call_limit", [None, 64000])
-def test_request_log_names_one_token_limit_for_a_gpt5_model(
-    call: str, call_limit: int | None, sent_bodies: list[dict[str, Any]]
-) -> None:
-    """DSPy keeps the limit of a `gpt-5` model under `max_completion_tokens`
-    and that of a request under `max_tokens`. The log has it once, as
-    `max_tokens`, with the value that was sent."""
-    lm = build_lm(
-        api_base="https://openrouter.ai/api/v1",
-        model="openrouter/openai/gpt-5.5",
-        api_key="test-key",
-        request_kwargs={"max_tokens": 32000},
-        num_retries=0,
-    )
-    callback, records = _request_log()
-    options = {} if call_limit is None else {"max_tokens": call_limit}
-
-    with dspy.context(lm=lm, adapter=build_adapter("auto"), callbacks=[callback]):
-        if call == "prompt":
-            lm("hello", **options)
-        else:
-            dspy.Predict(_Action)(variables_info="none", config=options)
-
-    (body,) = sent_bodies
-    assert body["max_completion_tokens"] == (call_limit or 32000)
-    assert _logged_options(records) == [{"max_tokens": call_limit or 32000}]
-
-
-@pytest.mark.parametrize("call", ["prompt", "auto"])
-def test_request_log_omits_a_default_the_call_cleared(
-    call: str, sent_bodies: list[dict[str, Any]]
-) -> None:
-    lm = build_lm(
-        api_base="https://openrouter.ai/api/v1",
-        model="openrouter/qwen/qwen3-14b",
-        api_key="test-key",
-        request_kwargs={"temperature": 0.3, "top_p": 0.9},
-        num_retries=0,
-    )
-    callback, records = _request_log()
-
-    with dspy.context(lm=lm, adapter=build_adapter("auto"), callbacks=[callback]):
-        if call == "prompt":
-            lm("hello", temperature=None)
-        else:
-            dspy.Predict(_Action)(variables_info="none", config={"temperature": None})
-
-    (body,) = sent_bodies
-    assert "temperature" not in body
-    assert _logged_options(records) == [{"top_p": 0.9}]
-
-
-@pytest.mark.parametrize("call", ["prompt", "auto"])
 def test_chatgpt_request_log_omits_settings_the_transport_drops(
     call: str, sent_bodies: list[dict[str, Any]]
 ) -> None:
@@ -1014,30 +893,14 @@ def test_chatgpt_request_log_omits_settings_the_transport_drops(
     assert _logged_options(records) == [{"reasoning": {"effort": "low"}}]
 
 
-class _FailingProvider:
-    """Answers every request with one HTTP error status and counts them."""
-
-    def __init__(self) -> None:
-        self.status = 500
-        self.requests = 0
-
-
 @pytest.fixture
-def failing_provider(monkeypatch: pytest.MonkeyPatch) -> _FailingProvider:
-    provider = _FailingProvider()
+def failing_provider(wire: NativeWire, monkeypatch: pytest.MonkeyPatch) -> NativeWire:
+    """A provider that answers every request with an HTTP error status."""
 
-    def _send(
-        self: httpx.Client, request: httpx.Request, **kwargs: Any
-    ) -> httpx.Response:
-        del self, kwargs
-        provider.requests += 1
-        body = {"error": {"message": "refused", "code": provider.status}}
-        return httpx.Response(provider.status, json=body, request=request)
-
-    monkeypatch.setattr(httpx.Client, "send", _send)
+    wire.status = 500
     # DSPy waits between two attempts.
     monkeypatch.setattr(time, "sleep", lambda seconds: None)
-    return provider
+    return wire
 
 
 _TRANSPORTS = [
@@ -1046,7 +909,7 @@ _TRANSPORTS = [
             "api_base": "https://openrouter.ai/api/v1",
             "model": "openrouter/openai/gpt-oss-20b",
         },
-        id="litellm",
+        id="native",
     ),
     pytest.param(
         {
@@ -1073,17 +936,17 @@ def _run_lm(run_config: RLMRunConfig) -> dspy.LM:
 @pytest.mark.parametrize("transport", _TRANSPORTS)
 @pytest.mark.parametrize("status", [400, 401, 404, 429, 500, 503])
 def test_task_run_sends_a_failed_request_once(
-    transport: dict[str, str], status: int, failing_provider: _FailingProvider
+    transport: dict[str, str], status: int, failing_provider: NativeWire
 ) -> None:
-    """The `llm_query` path. A task run leaves retries off, and then neither
-    DSPy nor LiteLLM repeats a call on its own."""
+    """The `llm_query` path. A task run leaves retries off, and then DSPy
+    does not repeat a call on its own."""
     failing_provider.status = status
     lm = _run_lm(RLMRunConfig(api_key="test-key", **transport))
 
     with pytest.raises(dspy.LMError):
         lm("hello")
 
-    assert failing_provider.requests == 1
+    assert len(failing_provider.bodies) == 1
 
 
 @pytest.mark.usefixtures("no_codex_auth")
@@ -1094,7 +957,7 @@ def test_task_step_sends_a_failed_request_once(
     transport: dict[str, str],
     adapter_mode: str,
     status: int,
-    failing_provider: _FailingProvider,
+    failing_provider: NativeWire,
 ) -> None:
     """The RLM action path. No adapter mode sends a request the provider
     failed a second time: the JSON fallback of `auto` is for an answer that
@@ -1113,55 +976,25 @@ def test_task_step_sends_a_failed_request_once(
     ):
         dspy.Predict(_Action)(variables_info="none")
 
-    assert failing_provider.requests == 1
+    assert len(failing_provider.bodies) == 1
 
 
 @pytest.mark.usefixtures("no_codex_auth")
 @pytest.mark.parametrize("transport", _TRANSPORTS)
 @pytest.mark.parametrize("call", ["prompt", "auto"])
 def test_request_log_holds_no_api_key(
-    transport: dict[str, str], call: str, wire: _Wire
+    transport: dict[str, str], call: str, wire: NativeWire
 ) -> None:
     """The key of a run reaches the provider and never the log."""
     lm = build_lm(api_key="wire-secret-key", num_retries=0, **transport)
     callback, records = _request_log()
 
-    with dspy.context(lm=lm, adapter=build_adapter("auto"), callbacks=[callback]):
-        if call == "prompt":
-            lm("hello")
-        else:
-            dspy.Predict(_Action)(variables_info="none")
+    with dspy.context(callbacks=[callback]):
+        _call(lm, call)
 
     (headers,) = wire.headers
     assert headers["authorization"] == "Bearer wire-secret-key"
     assert "wire-secret-key" not in json.dumps(records)
-
-
-def test_request_log_holds_no_authorization_header(wire: _Wire) -> None:
-    """A profile can set request headers. The log lists them without the
-    value of one that carries a credential."""
-    lm = build_lm(
-        api_base="https://openrouter.ai/api/v1",
-        model="openrouter/openai/gpt-oss-20b",
-        api_key="test-key",
-        request_kwargs={"extra_headers": {"Authorization": "Bearer header-secret"}},
-        num_retries=0,
-    )
-    callback, records = _request_log()
-
-    with dspy.context(callbacks=[callback]):
-        lm("hello")
-
-    assert len(wire.bodies) == 1
-    (event,) = [
-        event
-        for event in domain_events_from_otel_records(records)
-        if event.get("event_type") == "llm.request"
-    ]
-    assert event["data"]["request_kwargs"]["extra_headers"] == {
-        "Authorization": "***REDACTED***"
-    }
-    assert "header-secret" not in json.dumps(records)
 
 
 @pytest.mark.usefixtures("no_codex_auth")
@@ -1174,7 +1007,7 @@ def test_only_transient_failures_are_retried(
     transport: dict[str, str],
     status: int,
     requests: int,
-    failing_provider: _FailingProvider,
+    failing_provider: NativeWire,
 ) -> None:
     """DSPy retries a rate limit or a server error. A request the provider
     rejects is sent once, however many retries are allowed."""
@@ -1184,10 +1017,4 @@ def test_only_transient_failures_are_retried(
     with pytest.raises(dspy.LMError):
         lm("hello")
 
-    assert failing_provider.requests == requests
-
-
-def test_bundled_profiles_cover_both_transports() -> None:
-    assert _LITELLM_PROFILES
-    assert _CHATGPT_PROFILES
-    assert all(isinstance(path, Path) for path in _PROFILES)
+    assert len(failing_provider.bodies) == requests

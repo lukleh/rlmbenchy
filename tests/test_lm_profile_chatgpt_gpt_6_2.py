@@ -31,5 +31,4 @@ def test_profile(model_variant: str, effort: str) -> None:
     assert_profile_request(
         profile,
         {"reasoning": {"effort": effort}, "temperature": 1.0},
-        supported_parameter_mode="off",
     )

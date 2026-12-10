@@ -23,10 +23,13 @@ Where DSPy appears today (updated for DSPy 3.5.0):
   `_StepEntry`, a small subclass of DSPy's `REPLEntry`.
 - `rlmbenchy/rlm/signatures.py` — builds signatures dynamically via
   `dspy.make_signature`, `dspy.InputField`, `dspy.OutputField`.
-- `rlmbenchy/rlm/lm.py` — `build_lm()` returns `dspy.LM` instances. Stock
-  transports name DSPy's LiteLLM engine explicitly (`engine="litellm"`).
+- `rlmbenchy/rlm/lm.py` — `build_lm()` returns `dspy.LM` instances. The
+  OpenRouter, NVIDIA and local profiles are plain `dspy.LM` objects on
+  DSPy's native engine, named explicitly (`engine="lm15"`); see "Plain
+  DSPy for OpenRouter, NVIDIA and local profiles" below.
   The ChatGPT Responses transport is `ChatGPTResponsesEngine`, a custom
-  DSPy engine (`complete(Request) -> Response`) passed as `engine=`.
+  DSPy engine (`complete(Request) -> Response`) passed as `engine=`, and
+  the only part that still calls LiteLLM.
 - `rlmbenchy/rlm/runtime.py` — `build_adapter()` always returns an explicit
   `dspy.ChatAdapter`, `dspy.JSONAdapter`, or `dspy.XMLAdapter`;
   `LMLoggingCallback` implements `dspy.utils.callback.BaseCallback` and
@@ -36,10 +39,9 @@ Where DSPy appears today (updated for DSPy 3.5.0):
 - `rlmbenchy/rlm/executor.py` — wraps callables as `dspy.Tool` and
   consumes `dspy.Prediction`.
 
-There is no monkey-patch on DSPy any more. The ChatGPT transport keeps the
-explicit `reasoning` field in the signature by declaring
-`supports_reasoning = False` on its engine, which is the capability hint
-`dspy.Reasoning.adapt_to_native_lm_feature` reads.
+There is no monkey-patch on DSPy any more. The step signature's `reasoning`
+field is a plain `str`, so every model is asked to write it and DSPy never
+swaps it for a provider's native reasoning.
 
 ## What We Actually Use
 
@@ -48,10 +50,11 @@ explicit `reasoning` field in the signature by declaring
   `dspy.Tool`, `dspy.Predict`, `dspy.Prediction`, `dspy.ChatAdapter`,
   `dspy.JSONAdapter`, `dspy.XMLAdapter`, `BaseCallback` (for logging),
   `CodeInterpreter` / `FinalOutput` / `REPLHistory` / `REPLEntry` (REPL
-  primitives), `dspy.lm15` request/response types.
+  primitives), `dspy.lm15` request/response types, DSPy's native lm15
+  engine (`engine="lm15"`).
 - **Not used**: `dspy.RLM`, `dspy.ChainOfThought`, `dspy.ReAct`,
-  optimizers/teleprompters, DSPy's evaluate framework, DSPy's native lm15
-  engine (`engine="auto"` / `"lm15"`).
+  `dspy.Reasoning`, optimizers/teleprompters, DSPy's evaluate framework,
+  DSPy's LiteLLM engine, `dspy.lm15.register_provider`.
 
 ## What DSPy Gives Us Cheaply
 
@@ -84,10 +87,15 @@ explicit `reasoning` field in the signature by declaring
   - `rlmbenchy/rlm/rlm.py`: `dspy.adapters.utils` (`parse_value`,
     `serialize_for_json`, `translate_field_type`) and
     `dspy.primitives.repl_types` (`REPLEntry`, `REPLHistory`).
-  - `rlmbenchy/rlm/runtime.py`: `ACTIVE_CALL_ID` from `dspy.utils.callback`.
-  - `rlmbenchy/rlm/_response_extraction.py`: `request_kwargs` from
-    `dspy.clients.lm15_boundary`, to log a request's options the way DSPy
-    sends them.
+  - `rlmbenchy/rlm/runtime.py`: `ACTIVE_CALL_ID` from `dspy.utils.callback`,
+    and `build_request`, `CLIENT_KEYS`, `EXECUTION_KEYS` from
+    `dspy.clients.requests`, to log the options of a call before it is
+    sent.
+  - `tests/lm_wire.py`: `dspy._vendor.lm15` (`StdlibTransport`,
+    `FakeResponse`). DSPy exports no test double for the native engine's
+    HTTP transport, so the offline tests replace it there, in that one
+    module.
+  `rlmbenchy/rlm/_response_extraction.py` imports only `dspy.lm15`.
 - The ChatGPT engine is synchronous only. `acall`, `dspy.streamify`, and
   saving a program that holds a ChatGPT LM are not supported; nothing in
   this repo uses them.
@@ -98,8 +106,71 @@ explicit `reasoning` field in the signature by declaring
 - Debugging signature/adapter behavior means reading DSPy source, not
   our own code.
 - Choices DSPy would otherwise make for us are pinned in our code so that
-  an upgrade cannot change a run silently: the engine (`litellm`), the
-  API family (`model_type`), and the adapter.
+  an upgrade cannot change a run silently: the engine (`lm15`), the
+  API family (`model_type`) of a Chat Completions server, and the adapter.
+
+## Plain DSPy for OpenRouter, NVIDIA and local profiles
+
+**Date:** 2026-12-10
+
+The OpenRouter, NVIDIA and local profiles no longer go through LiteLLM.
+`build_lm` builds a plain `dspy.LM` with `engine="lm15"` and passes the
+profile's `[lm.request]` settings as written:
+
+- `openrouter/...` goes to `dspy.LM` as written.
+- Any other model with an `api_base` becomes
+  `dspy.LM("openai/<model as written>", model_type="chat", api_base=...)`.
+
+`engine="lm15"` is strict: it refuses a setting it cannot send, by name, and
+never falls back to LiteLLM. There is no custom engine and no registered
+provider for these profiles, and nothing of ours between the profile and
+DSPy except the argument check below.
+
+What went away with it: the OpenRouter supported-parameter check and its
+network request, the move of a profile's `reasoning` table into
+`extra_body`, the reasoning-off marker, the merging of `max_tokens` and
+`max_completion_tokens`, the LiteLLM response-shape readers in
+`_response_extraction.py`, the reconstruction of request options "as sent"
+from DSPy's internal conversions, `pricing.md`, and
+`scripts/chatgpt_dspy_smoke.py`. `_litellm_bootstrap.py` became
+`_model_metadata.py`, which only sets `LITELLM_LOCAL_MODEL_COST_MAP`.
+
+What we still add on top of DSPy for these profiles:
+
+- `build_lm` refuses `provider`, `engine`, `async_engine`, `model` and
+  `model_type` under `[lm.request]`. `dspy.LM` takes them as arguments of
+  its own without sending anything, so a profile that names OpenRouter's
+  `provider` routing would otherwise be silently ignored.
+- A server without a key gets a placeholder key, because DSPy refuses an
+  empty one.
+- `extract_usage` still fills in a token count DSPy withheld from the
+  provider's own body, and `extract_cost` reads OpenRouter's `usage.cost`
+  from it. DSPy has no cost estimate for these models.
+
+Accepted behaviour changes, also listed in
+`rlmbenchy/resources/lm_profiles/README.md`:
+
+- The reasoning of a step is always the `reasoning` field the model wrote.
+  For the `gpt-oss` and `qwen3.5` OpenRouter profiles it used to be the
+  provider's reasoning, so their results are not comparable with earlier
+  runs.
+- `top_k` is not sent. DSPy drops it and the log records that under
+  `adaptations`.
+- Reasoning is requested with an explicit effort, not `enabled = true`.
+- `chat_template_kwargs` (NVIDIA) and `reasoning_format` (local llama.cpp)
+  cannot be sent.
+- No `response_format` in `json` adapter mode.
+- No price-list cost estimate.
+- The log lists request options under DSPy's names, not the provider's, and
+  `finish_reason` is DSPy's.
+- A token limit reaches OpenRouter as `max_tokens` again, and any other
+  server, NVIDIA included, as `max_completion_tokens`.
+
+The sections below describe the state after the 3.5.0 upgrade and before
+this change. Where they mention the LiteLLM engine, `extra_body`,
+`reasoning_effort` or LiteLLM's model list for a profile other than the
+ChatGPT ones, this section supersedes them. For the ChatGPT transport they
+still hold.
 
 ## The 3.5.0 Upgrade, Checked Against 3.2.1
 
@@ -197,7 +268,7 @@ sends, what the log says was sent, and how often a failed request goes out.
 `tests/test_rlm_runtime.py` pins the step rendering.
 
 Not adopted, and open for a later decision: XML as the default adapter,
-DSPy's native lm15 engine in place of LiteLLM, reasoning summaries on the
+DSPy's native engine for the ChatGPT transport, reasoning summaries on the
 ChatGPT transport, and the multi-turn history of upstream's RLM.
 
 ## Options Considered

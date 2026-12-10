@@ -265,22 +265,40 @@ Three producers, each at its natural boundary:
 - Summaries, step narratives, and activity rollups are derived in the projection
   layer from child events. Never duplicated into terminal events.
 - Lineage is explicit on every relevant event through `rlmbenchy.*` attributes.
-- `llm.request` records the generation options the call was sent with: the
-  LM's defaults, overridden by the options of that call. They are read from
-  the request DSPy built, so a default the call cleared and a setting the
-  transport drops are absent. The ChatGPT transport sends no sampling,
-  length or seed setting, so its requests list none, the run `seed`
-  included; a profile's `instructions` are listed. The options appear under the names and in the shapes the
-  provider got them: `reasoning_effort` or a `reasoning` object, a nested
-  `response_format`, extra body fields at the top level. Known exceptions:
-  a token limit is always `max_tokens`, and an `n > 1` call is listed with
-  its `n` although DSPy sends one request per candidate.
+- `llm.request` records the generation options of the call: the LM's
+  defaults, overridden by the options of that call. They are read from the
+  request DSPy built, so a default the call cleared is absent. The options
+  appear under DSPy's own names and in DSPy's shapes, the same for every
+  provider, not as the provider received them: a token limit is always
+  `max_tokens` (a Chat Completions server other than OpenRouter receives
+  `max_completion_tokens`), and a reasoning setting is always a `reasoning`
+  object (such a server receives `reasoning_effort`). DSPy adds
+  `summary: "auto"` to a `reasoning` object; Chat Completions servers are
+  not sent it. An `n > 1` call is listed with its `n` although DSPy sends
+  one request per candidate.
+  The ChatGPT transport is the exception: its requests list only what that
+  transport sends, so no sampling, length or seed setting, the run `seed`
+  included; a profile's `instructions` are listed.
   The values of `api_key`, `authorization`, `auth_token` and `token` keys
-  are redacted, at any depth. A credential under another name, such as a
-  custom header in `extra_headers`, is logged as written.
+  are redacted, at any depth.
+- `llm.response` lists under `adaptations` what DSPy changed or left out
+  when it turned the request into the provider's format, one entry per
+  change with `field`, `action`, `reason` and the value asked for. A `top_k`
+  setting, which the Chat Completions format cannot carry, shows up there as
+  `config.top_k` / `dropped`. The key is absent when nothing was adapted.
+- `provider_response` on `llm.response` is the provider's own response
+  body. `response_message` holds the answer text and, as
+  `reasoning_content`, the reasoning the provider returned next to it.
+  `reasoning_text` is the `reasoning` field the model wrote in its answer;
+  the provider's reasoning stands in only where the answer has no such
+  field. `finish_reason` is DSPy's name for it (`stop`, `length`, ...), not
+  the provider's.
 - Token usage and cost on `llm.response` are those of the call itself. The
-  token counts are the provider's. The cost is the provider's where it
-  reports one (OpenRouter), else LiteLLM's estimate from its price list.
+  token counts are the provider's. The cost is the one the provider reports
+  (OpenRouter's `usage.cost`), else DSPy's estimate where DSPy has one.
+  DSPy has none for the bundled profiles, so a call to a provider that
+  reports no cost is logged without one. There is no price table in this
+  repo.
   Every candidate of an `n > 1` call is counted, and a call answered from
   DSPy's cache has no usage and no cost.
 - Raw OTel records remain accessible; viewers project them but never hide them.

@@ -84,60 +84,6 @@ def build_chatgpt_extra_headers(
     return headers
 
 
-def extract_text_from_responses_payload(payload: Any) -> str:
-    response = _extract_response_object(payload)
-    if not isinstance(response, dict):
-        return ""
-
-    chunks: list[str] = []
-    for item in response.get("output") or []:
-        if not isinstance(item, dict) or str(item.get("type") or "") != "message":
-            continue
-        for content_item in item.get("content") or []:
-            if not isinstance(content_item, dict):
-                continue
-            if str(content_item.get("type") or "") == "output_text":
-                text = str(content_item.get("text") or "")
-                if text:
-                    chunks.append(text)
-    return "".join(chunks).strip()
-
-
-def extract_reasoning_text_from_responses_payload(payload: Any) -> str:
-    response = _extract_response_object(payload)
-    if not isinstance(response, dict):
-        return ""
-
-    chunks: list[str] = []
-    for item in response.get("output") or []:
-        if not isinstance(item, dict) or str(item.get("type") or "") != "reasoning":
-            continue
-        for content_item in item.get("content") or []:
-            if not isinstance(content_item, dict):
-                continue
-            text = str(content_item.get("text") or "")
-            if text:
-                chunks.append(text)
-        for summary_item in item.get("summary") or []:
-            if not isinstance(summary_item, dict):
-                continue
-            text = str(summary_item.get("text") or "")
-            if text:
-                chunks.append(text)
-    if chunks:
-        return "".join(chunks).strip()
-
-    reasoning = response.get("reasoning")
-    if isinstance(reasoning, dict):
-        for summary_item in reasoning.get("summary") or []:
-            if not isinstance(summary_item, dict):
-                continue
-            text = str(summary_item.get("text") or "")
-            if text:
-                chunks.append(text)
-    return "".join(chunks).strip()
-
-
 def _default_chatgpt_user_agent(*, originator: str) -> str:
     system = platform.system() or "Unknown"
     release = platform.release() or "0"
@@ -250,17 +196,3 @@ def decode_jwt_claims(token: str | None) -> dict[str, Any]:
     if isinstance(decoded, dict):
         return decoded
     return {}
-
-
-def _extract_response_object(payload: Any) -> dict[str, Any] | None:
-    if hasattr(payload, "model_dump"):
-        try:
-            payload = payload.model_dump()
-        except Exception:
-            payload = {}
-    if not isinstance(payload, dict):
-        return None
-    response = payload.get("response")
-    if isinstance(response, dict):
-        return response
-    return payload

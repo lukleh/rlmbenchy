@@ -9,10 +9,4 @@ model = "openrouter/qwen/qwen3.5-27b"
 [lm.request]
 temperature = 0.6
 top_p = 0.95
-top_k = 20
-reasoning = { enabled = true }
-provider = { sort = "price" }
-
-[lm.supported_params]
-# OpenRouter metadata omits the top-level routing `provider` field.
-ignore = ["provider"]
+reasoning = { effort = "medium" }

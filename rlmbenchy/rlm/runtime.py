@@ -15,6 +15,9 @@ from dspy.primitives.code_interpreter import FinalOutput
 from dspy.utils.callback import ACTIVE_CALL_ID, BaseCallback
 
 from rlmbenchy.rlm._response_extraction import (
+    adaptations_to_dicts as _adaptations_to_dicts,
+)
+from rlmbenchy.rlm._response_extraction import (
     coerce_count as _coerce_count,
 )
 from rlmbenchy.rlm._response_extraction import (
@@ -148,12 +151,7 @@ def _logged_request_options(
         for key, value in settings.items()
         if key in CLIENT_KEYS or key in EXECUTION_KEYS
     }
-    logged.update(
-        _request_options(
-            _request_as_sent(lm, request),
-            str(getattr(lm, "model_type", None) or "chat"),
-        )
-    )
+    logged.update(_request_options(_request_as_sent(lm, request)))
     if isinstance(raw_prompt, str):
         # A prompt call sends its tools as they were given. The request
         # holds them in DSPy's own form.
@@ -256,10 +254,6 @@ class LMLoggingCallback(BaseCallback):
             raw_prompt = request_kwargs.pop("request", None)
         prompt, payload_messages = _prompt_and_messages(raw_prompt)
         merged_kwargs = _logged_request_options(instance, raw_prompt, request_kwargs)
-        extra_body = merged_kwargs.pop("extra_body", None)
-        if isinstance(extra_body, dict):
-            # The client library sends these as fields of the request body.
-            merged_kwargs.update(extra_body)
         safe_kwargs = _redact_sensitive(merged_kwargs)
         prompt_chars = _event_prompt_chars(
             {"prompt": prompt, "messages": payload_messages}
@@ -436,6 +430,10 @@ class LMLoggingCallback(BaseCallback):
         finish_reason = extract_finish_reason(response)
         if finish_reason is not None:
             response_data["finish_reason"] = finish_reason
+        adaptations = _adaptations_to_dicts(history_entry)
+        if adaptations:
+            # Settings DSPy changed or dropped on the way to this provider.
+            response_data["adaptations"] = adaptations
         if cost_usd is not None:
             response_stats["cost_usd"] = round(cost_usd, 8)
         if (
