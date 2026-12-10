@@ -24,11 +24,11 @@ def test_profile(model_variant: str, effort: str) -> None:
 
     assert_profile_identity(
         profile,
-        api_base="https://chatgpt.com/backend-api/codex",
-        model=f"chatgpt/{model}",
-        lm_transport="chatgpt_responses",
+        # One fixed address, which DSPy knows: the profile names none, and
+        # the loader fills in no default.
+        api_base=None,
+        model=f"openai-codex:{model}",
     )
-    assert_profile_request(
-        profile,
-        {"reasoning": {"effort": effort}, "temperature": 1.0},
-    )
+    # No default temperature either: the ChatGPT backend rejects one.
+    assert_profile_request(profile, {"reasoning": {"effort": effort}})
+    assert profile.api_key is None

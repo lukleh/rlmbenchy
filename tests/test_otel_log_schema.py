@@ -4,8 +4,10 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pytest
 from jsonschema import Draft202012Validator
 
+from rlmbenchy.logger.otel import infer_genai_provider
 from rlmbenchy.logger.rlm_logger import RLMLogger
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -83,3 +85,18 @@ def test_otel_log_schema_validates_runtime_log_span_and_metric_records(
     records = _load_jsonl(Path(logger.log_file_path))
     assert {record["record_type"] for record in records} >= {"log", "span", "metric"}
     _assert_valid_records(records)
+
+
+@pytest.mark.parametrize(
+    ("model", "provider"),
+    [
+        ("openrouter/openai/gpt-oss-20b", "openai"),
+        ("openrouter/qwen/qwen3-14b", "qwen"),
+        ("openai/gpt-oss-20b", "openai"),
+        # DSPy's own `provider:model` form, used by the ChatGPT profiles.
+        ("openai-codex:gpt-6.2-sol", "openai"),
+        ("", "unknown"),
+    ],
+)
+def test_genai_provider_is_read_from_the_model_name(model: str, provider: str) -> None:
+    assert infer_genai_provider(model) == provider

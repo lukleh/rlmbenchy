@@ -10,9 +10,15 @@ from typing import Any
 DEFAULT_API_BASE = "https://openrouter.ai/api/v1"
 DEFAULT_MODEL = "openrouter/openai/gpt-oss-20b"
 
-VALID_LM_TRANSPORTS = {"auto", "chatgpt_responses"}
+# DSPy's route to the ChatGPT subscription backend. It has one fixed address
+# and reads the Codex login itself.
+SUBSCRIPTION_MODEL_PREFIX = "openai-codex:"
 
-_LM_KEYS = frozenset({"api_base", "model", "api_key", "api_key_env", "transport"})
+_LM_KEYS = frozenset({"api_base", "model", "api_key", "api_key_env"})
+
+
+def is_subscription_model(model: object) -> bool:
+    return str(model or "").strip().startswith(SUBSCRIPTION_MODEL_PREFIX)
 
 
 def parse_optional_secret_string(value: object) -> str | None:
@@ -22,15 +28,6 @@ def parse_optional_secret_string(value: object) -> str | None:
     if not normalized:
         return None
     return normalized
-
-
-def parse_lm_transport(value: object) -> str:
-    if value is None:
-        return "auto"
-    transport = value.strip().lower() if isinstance(value, str) else None
-    if transport not in VALID_LM_TRANSPORTS:
-        raise ValueError(f"lm.transport must be one of {sorted(VALID_LM_TRANSPORTS)}.")
-    return transport
 
 
 def normalize_request_kwargs(
@@ -84,11 +81,13 @@ def parse_lm_config(
     default_api_base: str,
     default_model: str,
     default_temperature: float | None = None,
-) -> tuple[str, str, dict[str, Any], str]:
-    """Return ``(api_base, model, request_kwargs, lm_transport)``.
+) -> tuple[str | None, str, dict[str, Any]]:
+    """Return ``(api_base, model, request_kwargs)``.
 
     Callers must supply ``default_api_base`` and ``default_model`` explicitly
     so that the defaults are visible at the call site rather than buried here.
+    A ChatGPT subscription model gets neither default: it has no ``api_base``
+    and its backend rejects ``temperature``.
     """
     lm_raw = raw.get("lm", {})
     lm_raw = lm_raw if isinstance(lm_raw, dict) else {}
@@ -100,9 +99,22 @@ def parse_lm_config(
             f"Known: {', '.join(sorted(_LM_KEYS))}, and the [lm.request] table."
         )
 
-    api_base = str(lm_raw.get("api_base", default_api_base)).strip() or default_api_base
     model = str(lm_raw.get("model", default_model)).strip() or default_model
-    lm_transport = parse_lm_transport(lm_raw.get("transport"))
+    api_base: str | None
+    if is_subscription_model(model):
+        for name in ("api_base", "api_key", "api_key_env"):
+            if str(lm_raw.get(name) or "").strip():
+                raise ValueError(
+                    f"lm.{name} cannot be set for {model!r}: DSPy sends the "
+                    "ChatGPT subscription token of `~/.codex/auth.json` to one "
+                    "fixed address and ignores a key it is given."
+                )
+        api_base = None
+        default_temperature = None
+    else:
+        api_base = (
+            str(lm_raw.get("api_base", default_api_base)).strip() or default_api_base
+        )
 
     request_raw = lm_raw.get("request", {})
     if not isinstance(request_raw, dict):
@@ -111,4 +123,4 @@ def parse_lm_config(
         dict(request_raw), default_temperature=default_temperature
     )
 
-    return api_base, model, request_kwargs, lm_transport
+    return api_base, model, request_kwargs

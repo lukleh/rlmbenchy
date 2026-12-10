@@ -80,12 +80,13 @@ def infer_genai_provider(model: Any) -> str:
         return "unknown"
     if text.startswith("openrouter/"):
         text = text.removeprefix("openrouter/")
-    provider = text.split("/", 1)[0]
+    # `provider/model`, or DSPy's `provider:model` for a route it names.
+    provider = text.split("/", 1)[0].split(":", 1)[0]
     aliases = {
         "anthropic": "anthropic",
         "aws": "aws.bedrock",
         "bedrock": "aws.bedrock",
-        "chatgpt": "openai",
+        "openai-codex": "openai",
         "cohere": "cohere",
         "deepseek": "deepseek",
         "gemini": "gcp.gemini",

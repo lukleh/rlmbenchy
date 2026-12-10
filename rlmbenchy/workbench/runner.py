@@ -98,7 +98,6 @@ def _build_rlm_run_config(
         api_key=api_key,
         adapter_mode=adapter_mode,
         request_kwargs=request_params,
-        lm_transport=lm.lm_transport,
     )
     return run_config, api_key, request_params
 
@@ -120,15 +119,12 @@ def _build_sub_lm(
         api_key_env=lm.api_key_env,
         api_key_override=None,
     )
-    kwargs: dict[str, Any] = {
-        "api_base": lm.api_base,
-        "model": lm.model,
-        "api_key": api_key,
-        "request_kwargs": request_params,
-    }
-    if lm.lm_transport != "auto":
-        kwargs["lm_transport"] = lm.lm_transport
-    return build_runtime_lm(**kwargs)
+    return build_runtime_lm(
+        api_base=lm.api_base,
+        model=lm.model,
+        api_key=api_key,
+        request_kwargs=request_params,
+    )
 
 
 def _build_runtime(

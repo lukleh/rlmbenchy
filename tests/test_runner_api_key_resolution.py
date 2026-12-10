@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 import pytest
@@ -71,30 +70,3 @@ def test_resolve_api_key_openrouter_from_secrets_file(
 
 def test_resolve_api_key_local_endpoint_none() -> None:
     assert _resolve_api_key(api_base="http://127.0.0.1:8001/v1") == ""
-
-
-def test_resolve_api_key_from_codex_auth(monkeypatch, tmp_path: Path) -> None:
-    codex_home = tmp_path / ".codex"
-    monkeypatch.setenv("CODEX_HOME", str(codex_home))
-    auth_file = codex_home / "auth.json"
-    auth_file.parent.mkdir(parents=True)
-    auth_file.write_text(
-        json.dumps(
-            {
-                "tokens": {
-                    "access_token": (
-                        "eyJhbGciOiJIUzI1NiJ9."
-                        "eyJleHAiOjQxMDI0NDQ4MDAsImh0dHBzOi8vYXBpLm9wZW5haS5jb20vYXV0aCI6eyJjaGF0Z3B0X2FjY291bnRfaWQiOiJhY2N0XzEyMyJ9fQ."
-                        "signature"
-                    ),
-                    "refresh_token": "refresh-123",
-                    "id_token": "id-token-123",
-                    "account_id": "acct_123",
-                }
-            }
-        ),
-        encoding="utf-8",
-    )
-    assert _resolve_api_key(
-        api_base="https://chatgpt.com/backend-api/codex",
-    ).startswith("eyJhbGciOiJIUzI1NiJ9.")

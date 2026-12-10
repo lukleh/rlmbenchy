@@ -54,7 +54,6 @@ def _build_lm_from_profile(profile_filename: str) -> dspy.LM:
         model=profile.model,
         api_key=api_key,
         request_kwargs=profile.request_kwargs,
-        lm_transport=profile.lm_transport,
     )
 
 

@@ -209,8 +209,8 @@ def test_build_run_metadata_has_expected_shape() -> None:
         request_kwargs={"temperature": 0.0},
     )
     sub_lm = LMProfile(
-        api_base="https://chatgpt.com/backend-api/codex",
-        model="chatgpt/gpt-6.2-sol",
+        api_base=None,
+        model="openai-codex:gpt-6.2-sol",
         request_kwargs={},
     )
     config = BenchRunConfig(
@@ -254,8 +254,8 @@ def test_build_run_metadata_has_expected_shape() -> None:
     assert metadata["model_id"] == "openrouter/openai/gpt-oss-20b"
     assert metadata["api_base"] == "https://openrouter.ai/api/v1"
     assert metadata["adapter_backend"] == "json"
-    assert metadata["sub_model_id"] == "chatgpt/gpt-6.2-sol"
-    assert metadata["sub_api_base"] == "https://chatgpt.com/backend-api/codex"
+    assert metadata["sub_model_id"] == "openai-codex:gpt-6.2-sol"
+    assert metadata["sub_api_base"] is None
 
     assert metadata["task_id"] == "task_1"
     assert metadata["task_index"] == 2

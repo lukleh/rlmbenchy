@@ -94,7 +94,7 @@ def test_load_lm_profile_passes_request_settings_as_written(tmp_path: Path) -> N
     [
         ('[lm.supported_params]\nmode = "off"\n', r"Unknown \[lm\].*supported_params"),
         ('provider = "openrouter"\n', r"Unknown \[lm\].*provider"),
-        ('transport = "http"\n', "lm.transport must be one of"),
+        ('transport = "chatgpt_responses"\n', r"Unknown \[lm\].*transport"),
         ('[lm.request]\ntemperature = "hot"\n', "lm.request.temperature"),
         ("[lm.request]\nmax_tokens = 0\n", "lm.request.max_tokens must be > 0"),
         ("[lm.request]\nmax_tokens = 1.5\n", "lm.request.max_tokens"),
@@ -152,11 +152,7 @@ def test_load_bench_run_config_with_referenced_lm_profile(tmp_path: Path) -> Non
     )
     sub_profile_path = tmp_path / "sub.toml"
     sub_profile_path.write_text(
-        (
-            "[lm]\n"
-            'api_base = "https://chatgpt.com/backend-api/codex"\n'
-            'model = "chatgpt/gpt-6.2-sol"\n'
-        ),
+        ('[lm]\nmodel = "openai-codex:gpt-6.2-sol"\n'),
         encoding="utf-8",
     )
     config_path = tmp_path / "run.toml"
@@ -179,7 +175,9 @@ def test_load_bench_run_config_with_referenced_lm_profile(tmp_path: Path) -> Non
     assert config.workload.task_limit == 2
     assert config.lm.model == "openrouter/openai/gpt-oss-20b"
     assert config.sub_lm is not None
-    assert config.sub_lm.model == "chatgpt/gpt-6.2-sol"
+    assert config.sub_lm.model == "openai-codex:gpt-6.2-sol"
+    # No default address for the ChatGPT subscription route.
+    assert config.sub_lm.api_base is None
     assert config.repl.backend == "local"
 
 
@@ -221,8 +219,7 @@ def test_load_bench_run_config_with_inline_main_and_inline_sub(
             'model = "openrouter/openai/gpt-oss-20b"\n'
             "\n"
             "[sub_lm]\n"
-            'api_base = "https://chatgpt.com/backend-api/codex"\n'
-            'model = "chatgpt/gpt-6.2-sol"\n'
+            'model = "openai-codex:gpt-6.2-sol"\n'
         ),
         encoding="utf-8",
     )
@@ -231,7 +228,9 @@ def test_load_bench_run_config_with_inline_main_and_inline_sub(
 
     assert config.lm.model == "openrouter/openai/gpt-oss-20b"
     assert config.sub_lm is not None
-    assert config.sub_lm.model == "chatgpt/gpt-6.2-sol"
+    assert config.sub_lm.model == "openai-codex:gpt-6.2-sol"
+    # No default address for the ChatGPT subscription route.
+    assert config.sub_lm.api_base is None
 
 
 def test_load_bench_run_config_with_inline_main_and_reference_sub(
@@ -239,11 +238,7 @@ def test_load_bench_run_config_with_inline_main_and_reference_sub(
 ) -> None:
     sub_profile_path = tmp_path / "sub.toml"
     sub_profile_path.write_text(
-        (
-            "[lm]\n"
-            'api_base = "https://chatgpt.com/backend-api/codex"\n'
-            'model = "chatgpt/gpt-6.2-sol"\n'
-        ),
+        ('[lm]\nmodel = "openai-codex:gpt-6.2-sol"\n'),
         encoding="utf-8",
     )
     config_path = tmp_path / "run.toml"
@@ -263,7 +258,9 @@ def test_load_bench_run_config_with_inline_main_and_reference_sub(
 
     assert config.lm.model == "openrouter/openai/gpt-oss-20b"
     assert config.sub_lm is not None
-    assert config.sub_lm.model == "chatgpt/gpt-6.2-sol"
+    assert config.sub_lm.model == "openai-codex:gpt-6.2-sol"
+    # No default address for the ChatGPT subscription route.
+    assert config.sub_lm.api_base is None
 
 
 def test_load_bench_run_config_with_reference_main_and_inline_sub(
@@ -285,8 +282,7 @@ def test_load_bench_run_config_with_reference_main_and_inline_sub(
             'lm_profile = "./main.toml"\n'
             "\n"
             "[sub_lm]\n"
-            'api_base = "https://chatgpt.com/backend-api/codex"\n'
-            'model = "chatgpt/gpt-6.2-sol"\n'
+            'model = "openai-codex:gpt-6.2-sol"\n'
         ),
         encoding="utf-8",
     )
@@ -295,7 +291,9 @@ def test_load_bench_run_config_with_reference_main_and_inline_sub(
 
     assert config.lm.model == "openrouter/openai/gpt-oss-20b"
     assert config.sub_lm is not None
-    assert config.sub_lm.model == "chatgpt/gpt-6.2-sol"
+    assert config.sub_lm.model == "openai-codex:gpt-6.2-sol"
+    # No default address for the ChatGPT subscription route.
+    assert config.sub_lm.api_base is None
 
 
 def test_load_bench_run_config_rejects_both_inline_and_reference_for_sub_lm(

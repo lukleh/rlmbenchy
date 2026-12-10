@@ -276,16 +276,22 @@ Three producers, each at its natural boundary:
   `summary: "auto"` to a `reasoning` object; Chat Completions servers are
   not sent it. An `n > 1` call is listed with its `n` although DSPy sends
   one request per candidate.
-  The ChatGPT transport is the exception: its requests list only what that
-  transport sends, so no sampling, length or seed setting, the run `seed`
-  included; a profile's `instructions` are listed.
+  The ChatGPT subscription profiles are listed the same way, the run
+  `seed` included, although their route does not send it; the `adaptations`
+  of the response say so.
   The values of `api_key`, `authorization`, `auth_token` and `token` keys
   are redacted, at any depth.
 - `llm.response` lists under `adaptations` what DSPy changed or left out
   when it turned the request into the provider's format, one entry per
   change with `field`, `action`, `reason` and the value asked for. A `top_k`
   setting, which the Chat Completions format cannot carry, shows up there as
-  `config.top_k` / `dropped`. The key is absent when nothing was adapted.
+  `config.top_k` / `dropped`, and the run seed of a ChatGPT subscription
+  profile as `config.seed` / `dropped`. The key is absent when nothing was
+  adapted.
+- A ChatGPT subscription call whose response carries no usage record is
+  logged as `llm.error` with `error_type` `LMProviderError`, not as an
+  `llm.response`: that is how DSPy 3.5.0 hands back a response the backend
+  failed.
 - `provider_response` on `llm.response` is the provider's own response
   body. `response_message` holds the answer text and, as
   `reasoning_content`, the reasoning the provider returned next to it.

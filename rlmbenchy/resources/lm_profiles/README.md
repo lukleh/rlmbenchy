@@ -33,10 +33,9 @@ Profile schema:
 - `[lm].model` and `[lm].api_base` select the model and the endpoint.
 - `[lm].api_key` or `[lm].api_key_env` are optional for providers that need an
   explicit API key.
-- `[lm].transport` is optional and concerns only the ChatGPT profiles. Use
-  `chatgpt_responses` when a profile should name the
-  `ChatGPTResponsesEngine` transport instead of relying on API-base
-  autodetection. Omit it or set `auto` otherwise.
+- A ChatGPT subscription profile (`model = "openai-codex:..."`) has a model
+  and nothing else under `[lm]`: `api_base`, `api_key` and `api_key_env` are
+  refused when the profile is loaded.
 - `[lm.request]` holds the request settings, in DSPy's vocabulary. They are
   passed to `dspy.LM` as written.
 - Any other key or table under `[lm]` is refused when the profile is loaded,
@@ -54,11 +53,14 @@ Where a profile's requests go:
   ...). `build_lm` builds `dspy.LM("openai/<model as written>",
   model_type="chat", api_base=...)`, and the server receives the model id
   unchanged. A server that needs no key gets a placeholder one.
-- A ChatGPT `api_base` selects the ChatGPT subscription transport described
-  below.
-- The first two run on DSPy's native engine, named explicitly
+- `openai-codex:<model>` is DSPy's route to the ChatGPT subscription
+  backend, described below. `build_lm` hands the model to DSPy as written,
+  without an `api_base` and without a key.
+- All three run on DSPy's native engine, named explicitly
   (`engine="lm15"`). That engine never falls back to LiteLLM: a setting it
   cannot send fails the call.
+- A profile without an `api_base` gets OpenRouter's, except a ChatGPT
+  subscription profile, which never gets one.
 
 `[lm.request]` settings:
 
@@ -132,6 +134,10 @@ comparing runs:
   gone, with its network request at run start.
 - The run log lists request options under DSPy's names, the same for every
   provider. See `docs/LOGS.md`.
+- The ChatGPT profiles run on DSPy's own `openai-codex` route. DSPy now
+  refreshes and rewrites the Codex login, requests a reasoning summary, and
+  sends its own originator and default instructions; `$CODEX_HOME` and a
+  supplied key no longer count. Details are in the ChatGPT section below.
 
 Live profile tests:
 
@@ -139,7 +145,7 @@ Live profile tests:
   `tests/test_lm_profile_all_live.py`.
 - Every bundled profile also has a profile-specific
   `tests/test_lm_profile_*.py` module that pins its endpoint, model ID,
-  request defaults, and auth/transport expectations. The all-profile test
+  request defaults, and auth expectations. The all-profile test
   includes an offline guard so new profiles must add a specific test file too.
 - Normal test runs exclude these endpoint calls. To run the real smoke for
   every profile, use
@@ -154,11 +160,12 @@ Live profile tests:
   prompt, and a truncated response preview.
 - The generic smoke disables client retries, uses a small output budget, and
   wraps each provider call in a hard timeout so a slow endpoint fails instead
-  of leaving the run looking stuck.
+  of leaving the run looking stuck. ChatGPT profiles run without the output
+  budget: their route takes no token limit.
 - Set `OPENROUTER_API_KEY` for OpenRouter profiles and `NVIDIA_API_KEY` for
-  NVIDIA NIM profiles. ChatGPT profiles read file-backed Codex auth from
-  `~/.codex/auth.json` (or `$CODEX_HOME/auth.json`); local profiles require
-  their configured loopback server to be running.
+  NVIDIA NIM profiles. For ChatGPT profiles DSPy reads the Codex login in
+  `~/.codex/auth.json`, and may rewrite it (see below); local profiles
+  require their configured loopback server to be running.
 - Missing auth or an unavailable loopback endpoint skips only the affected
   profile. Provider/API failures after auth is available fail the test.
 
@@ -176,50 +183,53 @@ ChatGPT/Codex via your ChatGPT subscription:
 - The `gpt-5.5` and `gpt-5.6` profiles are gone: the ChatGPT backend has
   stopped serving `gpt-5.5` to a subscription account and is retiring
   `gpt-5.6`.
-- These target `https://chatgpt.com/backend-api/codex` and the runtime now
-  translates requests onto the subscription-backed `responses` transport.
-- The bundled ChatGPT profiles set `transport = "chatgpt_responses"` explicitly
-  so the runtime does not have to infer that wrapper choice.
-- The bundled profiles intentionally set only `reasoning.effort` under
-  `[lm.request]`. A reasoning summary is requested only when a profile also
-  sets `reasoning.summary`, or a call names one. No other key of the `reasoning` table is sent,
-  a table without `effort` is sent with `medium`, and an effort outside
-  DSPy's list (`off` or `none`, `minimal`, `low`, `medium`, `high`, `xhigh`,
-  `max`) fails the first call.
-- The run seed is not sent. LiteLLM leaves `seed` out of Responses
-  requests, as it did before DSPy 3.5.
-- That transport ignores normal sampling/token-limit knobs such as
-  `temperature`, `top_p`, and `max_tokens`; `rlmbenchy` strips them if they are
-  added manually instead of forwarding unsupported parameters.
-- Some other settings are refused: connection settings (`headers`,
-  `api_version`, `organization`, `extra_query`) when the LM is built, and
-  reasoning switches of other servers (`chat_template_kwargs`,
-  `reasoning_format`, `thinking`) on the first call. Any further key apart
-  from `reasoning`, `text` and `instructions` (`top_k`, `stop`,
-  `response_format`, `extra_body`, ...) is dropped without an error, as
-  before DSPy 3.5. `reasoning_effort` sets the effort like
-  `reasoning.effort`.
-  A reasoning `summary` of `concise` or `detailed` passed to a single call
-  is sent in place of the profile's. `auto` passed to a call is not told
-  apart from the one DSPy adds by itself, and the profile's is sent.
-- This is an experimental compatibility transport, not a stable OpenAI
-  Platform API. It calls the Codex Responses backend directly and may need
-  updates when that backend changes.
-- Requests identify their originator as `rlmbenchy`.
-- Normal benchmark runs read a current ChatGPT access token from file-backed
-  Codex auth at `~/.codex/auth.json` (or `$CODEX_HOME/auth.json`).
-- rlmbenchy treats that credential file as read-only: it never refreshes tokens
-  or rewrites the file. If the token is missing or expired, run
-  `codex login -c cli_auth_credentials_store=file` and retry.
-- Codex credentials stored only in an operating-system keyring are not
-  available to this transport.
-- File-backed Codex authentication stores sensitive tokens in plaintext;
-  protect `auth.json` like a password.
-- A value supplied through `api_key` or `api_key_env` for this transport must
-  be a ChatGPT/Codex OAuth access token, not an OpenAI Platform API key.
-- The official Codex websocket base `https://chatgpt.com/backend-api` still
-  is intentionally rejected by `rlmbenchy`; use
-  `https://chatgpt.com/backend-api/codex` instead.
+- The profiles are `model = "openai-codex:gpt-6.2-sol"` plus
+  `reasoning = { effort = ... }`, and go to DSPy's built-in `openai-codex`
+  route as written. There is no rlmbenchy transport, engine or credential
+  code behind them any more. DSPy marks the route experimental, and it is
+  not a stable OpenAI Platform API: the backend may change without notice.
+- Requests go to `https://chatgpt.com/backend-api/codex/responses`, the one
+  address the route has. An `api_base` for an `openai-codex:` model is
+  refused: when the profile is loaded, when the LM is built, and on a call.
+  DSPy would send the subscription token to whatever address it is given.
+  The loader's default `api_base` is never applied to such a profile.
+- Credentials: DSPy reads the Codex login in `~/.codex/auth.json` itself.
+  When the access token is within five minutes of expiry, DSPy refreshes it
+  with the stored refresh token and rewrites that file. For the refresh it
+  takes a lock under `~/.cache/lm15/locks` (`$XDG_CACHE_HOME` or
+  `$LM15_LOCK_DIR` move it). Earlier versions of rlmbenchy only read the
+  file and never refreshed or rewrote it; that no longer holds.
+- `$CODEX_HOME` is ignored: the login is read from `~/.codex/auth.json`
+  only. A key is ignored by DSPy too, so `api_key` and `api_key_env` are
+  refused for these profiles.
+- Create the login with `codex login -c cli_auth_credentials_store=file`.
+  A login stored only in an operating-system keyring is not available.
+  The file holds sensitive tokens in plaintext; protect it like a password.
+- What DSPy sends: the model, the `reasoning` object, `stream: true` and
+  `store: false`. DSPy adds `summary: "auto"` to the reasoning object, so a
+  reasoning summary is always requested; `reasoning.summary` in a profile
+  names another one. The system prompt of a step goes out as
+  `instructions`; a plain prompt call gets DSPy's default instructions.
+  Requests identify their originator as `lm15`. In `json` adapter mode DSPy
+  also asks for a JSON object (`text.format`).
+- The run seed is not sent: the Responses wire has no field for it. DSPy
+  records that, and the run log lists it under `adaptations` of each
+  `llm.response` (`config.seed` / `dropped`).
+- `max_tokens` is refused on the first call, by name: the backend has no
+  output cap and DSPy does not drop one silently. `temperature` and `top_p`
+  are sent as written, and the backend has rejected them, so leave them
+  out. No default temperature is filled in for these profiles.
+- A response that ends in `response.failed` is a failed call. DSPy 3.5.0
+  returns such a stream as an answer with no text and no usage record, so
+  `build_lm` returns a thin `dspy.LM` subclass (`SubscriptionLM`) that
+  raises `dspy.LMProviderError` for a response without usage. The run log
+  shows an `llm.error`, and the task stops with that error instead of
+  counting a parse failure. The reason the backend gave is not available.
+- No cost is logged: a subscription call has no price.
+- A user profile written for the earlier transport
+  (`api_base = "https://chatgpt.com/backend-api/codex"`,
+  `model = "chatgpt/..."`, `transport = "chatgpt_responses"`) no longer
+  loads: `transport` is an unknown `[lm]` setting. Copy a bundled profile.
 
 OpenRouter `gpt-oss-20b` and `gpt-oss-120b` (`_high`):
 
@@ -308,10 +318,5 @@ model for a `reasoning` field (it is a plain text field, not
 `dspy.Reasoning`), and DSPy lists none of the bundled OpenRouter, NVIDIA or
 local models as taking a response schema.
 
-LiteLLM reads the same variable for its own copy of the file. Only the
-ChatGPT transport still calls LiteLLM. When its engine is built,
-`rlmbenchy/litellm_responses.py` adds `gpt-5.5` and `gpt-6.2-sol` to
-LiteLLM's local model map, because the pinned LiteLLM data predates those
-models. This keeps LiteLLM's provider routing and native streaming detection
-deterministic. The transport does not take its capabilities from the map: it
-is a custom DSPy engine (`ChatGPTResponsesEngine`) that declares its own.
+No profile calls LiteLLM. The variable keeps its LiteLLM name because DSPy
+reads it under that name.

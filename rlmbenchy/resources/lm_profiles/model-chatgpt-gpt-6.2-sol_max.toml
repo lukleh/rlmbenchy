@@ -1,11 +1,9 @@
-# Experimental direct Codex Responses profile for ChatGPT subscription gpt-6.2-sol.
-# Reads a current token from file-backed Codex auth without refreshing or writing it.
-# Leave `api_key` unset; see the bundled LM profile README for setup and limitations.
+# Experimental: ChatGPT subscription gpt-6.2-sol through DSPy's `openai-codex` route.
+# DSPy reads the Codex login in ~/.codex/auth.json and refreshes it there when it
+# is about to expire. Takes no api_base and no key; see the bundled LM profile README.
 
 [lm]
-api_base = "https://chatgpt.com/backend-api/codex"
-model = "chatgpt/gpt-6.2-sol"
-transport = "chatgpt_responses"
+model = "openai-codex:gpt-6.2-sol"
 
 [lm.request]
 reasoning = { effort = "max" }

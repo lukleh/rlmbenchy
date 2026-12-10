@@ -293,8 +293,6 @@ def execute_task_prediction(
         # A profile's own retry count stands; without one a failed call is
         # not repeated.
         build_lm_kwargs["num_retries"] = run_config.num_retries
-    if run_config.lm_transport != "auto":
-        build_lm_kwargs["lm_transport"] = run_config.lm_transport
     lm = build_lm_fn(**build_lm_kwargs)
     callback = callback_cls(logger=logger, task_id=task_id)
     rlm = rlm_cls(
