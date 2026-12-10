@@ -18,11 +18,6 @@ ChatGPT profiles use the user's ChatGPT subscription and have no per-token cost.
 | `model-chatgpt-gpt-6.2-sol_high.toml` | `chatgpt/gpt-6.2-sol` | subscription | subscription |
 | `model-chatgpt-gpt-6.2-sol_xhigh.toml` | `chatgpt/gpt-6.2-sol` | subscription | subscription |
 | `model-chatgpt-gpt-6.2-sol_max.toml` | `chatgpt/gpt-6.2-sol` | subscription | subscription |
-| `model-chatgpt-gpt-6.2-astra_low.toml` | `chatgpt/gpt-6.2-astra` | subscription | subscription |
-| `model-chatgpt-gpt-6.2-astra_medium.toml` | `chatgpt/gpt-6.2-astra` | subscription | subscription |
-| `model-chatgpt-gpt-6.2-astra_high.toml` | `chatgpt/gpt-6.2-astra` | subscription | subscription |
-| `model-chatgpt-gpt-6.2-astra_xhigh.toml` | `chatgpt/gpt-6.2-astra` | subscription | subscription |
-| `model-chatgpt-gpt-6.2-astra_max.toml` | `chatgpt/gpt-6.2-astra` | subscription | subscription |
 | `model-local-gpt-oss-20b.toml` | `gpt-oss-20b` (local llama.cpp) | local | local |
 
 Source: [openrouter.ai](https://openrouter.ai) model pages, fetched 2026-04-18.

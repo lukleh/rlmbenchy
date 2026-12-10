@@ -62,20 +62,14 @@ _LOCAL_MODEL_COST_OVERLAY = {
         "supports_xhigh_reasoning_effort": True,
         "supports_minimal_reasoning_effort": True,
     },
-    **{
-        model: {
-            "litellm_provider": "openai",
-            "max_input_tokens": max_input_tokens,
-            "mode": "chat",
-            "supported_endpoints": ["/v1/responses"],
-            "supports_native_streaming": True,
-            "supports_reasoning": True,
-            "supports_xhigh_reasoning_effort": True,
-        }
-        for model, max_input_tokens in (
-            ("gpt-6.2-sol", 500000),
-            ("gpt-6.2-astra", 272000),
-        )
+    "gpt-6.2-sol": {
+        "litellm_provider": "openai",
+        "max_input_tokens": 500000,
+        "mode": "chat",
+        "supported_endpoints": ["/v1/responses"],
+        "supports_native_streaming": True,
+        "supports_reasoning": True,
+        "supports_xhigh_reasoning_effort": True,
     },
 }
 

@@ -22,11 +22,6 @@ from tests.lm_profile_checks import (
 )
 
 SPECIFIC_PROFILE_TEST_FILES = {
-    "model-chatgpt-gpt-6.2-astra_high.toml": "test_lm_profile_chatgpt_gpt_6_2.py",
-    "model-chatgpt-gpt-6.2-astra_low.toml": "test_lm_profile_chatgpt_gpt_6_2.py",
-    "model-chatgpt-gpt-6.2-astra_max.toml": "test_lm_profile_chatgpt_gpt_6_2.py",
-    "model-chatgpt-gpt-6.2-astra_medium.toml": "test_lm_profile_chatgpt_gpt_6_2.py",
-    "model-chatgpt-gpt-6.2-astra_xhigh.toml": "test_lm_profile_chatgpt_gpt_6_2.py",
     "model-chatgpt-gpt-6.2-sol_high.toml": "test_lm_profile_chatgpt_gpt_6_2.py",
     "model-chatgpt-gpt-6.2-sol_low.toml": "test_lm_profile_chatgpt_gpt_6_2.py",
     "model-chatgpt-gpt-6.2-sol_max.toml": "test_lm_profile_chatgpt_gpt_6_2.py",

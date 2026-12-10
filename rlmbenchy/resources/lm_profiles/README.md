@@ -111,16 +111,12 @@ Live profile tests:
 
 ChatGPT/Codex via your ChatGPT subscription:
 
-- GPT-6.2 profiles:
-- `model-chatgpt-gpt-6.2-sol_<effort>.toml`, the fast go-to model for coding
-  and everyday work.
-- `model-chatgpt-gpt-6.2-astra_<effort>.toml`, the most capable model, for
-  complex work.
-- GPT-6.2 has no Terra or Luna variant. The backend's nearest models are
-  `gpt-6.1-terra` and `gpt-6-luna`; no profile is bundled for them.
-- Each model has `low`, `medium`, `high`, `xhigh`, and `max` effort variants.
-  Start with the model's default in Codex (`medium` for Sol, `low` for
-  Astra) and increase it only when the task needs more depth.
+- GPT-6.2 profiles: `model-chatgpt-gpt-6.2-sol_<effort>.toml`, the fast
+  go-to model for coding and everyday work.
+- No profile is bundled for `gpt-6.2-astra`, the other GPT-6.2 model: it
+  is much more expensive to run. GPT-6.2 has no Terra or Luna variant.
+- There are `low`, `medium`, `high`, `xhigh`, and `max` effort variants.
+  Start with `medium` and increase it only when the task needs more depth.
 - `ultra` is intentionally not a profile effort: in Codex it is an
   orchestration mode that delegates work to subagents, which a single
   subscription-backed Responses request cannot reproduce.
@@ -363,9 +359,8 @@ How this repo handles it (current state):
    pins `build_lm(...).supports_reasoning is True` for the same four
    through DSPy. If a future `dspy` or `litellm` bump regresses either,
    these tests fail before the change lands.
-4. `rlmbenchy/_litellm_bootstrap.py` overlays `gpt-5.5` and the GPT-6.2
-   Sol and Astra models into LiteLLM's pinned local model map because the
-   pinned LiteLLM data predates those models. This keeps LiteLLM's provider
+4. `rlmbenchy/_litellm_bootstrap.py` overlays `gpt-5.5` and `gpt-6.2-sol`
+   into LiteLLM's pinned local model map because the pinned LiteLLM data predates those models. This keeps LiteLLM's provider
    routing and native streaming detection deterministic. The ChatGPT
    transport does not take its capabilities from the map: it is a custom
    DSPy engine (`ChatGPTResponsesEngine`) that declares its own.

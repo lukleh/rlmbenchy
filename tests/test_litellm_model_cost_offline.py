@@ -41,7 +41,7 @@ def test_rlmbenchy_import_suppresses_optional_litellm_provider_warnings() -> Non
 
 @pytest.mark.parametrize(
     "model",
-    ["gpt-5.5", "gpt-6.2-sol", "gpt-6.2-astra"],
+    ["gpt-5.5", "gpt-6.2-sol"],
 )
 def test_new_chatgpt_models_are_registered_in_local_model_map(model: str) -> None:
     """The bootstrap overlays ChatGPT models absent from pinned LiteLLM data."""
@@ -63,7 +63,6 @@ def test_new_chatgpt_models_are_registered_in_local_model_map(model: str) -> Non
         "openrouter/qwen/qwen3.5-35b-a3b",
         "gpt-5.5",
         "gpt-6.2-sol",
-        "gpt-6.2-astra",
     ],
 )
 def test_supports_reasoning_true_for_local_model_map(model: str) -> None:

@@ -8,7 +8,7 @@ from tests.lm_profile_checks import (
     load_bundled_profile,
 )
 
-MODEL_VARIANTS = ("sol", "astra")
+MODEL_VARIANTS = ("sol",)
 REASONING_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 PROFILE_CASES = [
     pytest.param(model_variant, effort, id=f"{model_variant}-{effort}")
