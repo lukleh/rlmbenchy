@@ -242,9 +242,11 @@ def extract_lm_response_message(response: Any) -> dict[str, Any] | None:
             "role": "assistant",
             "content": response_text,
         }
-        reasoning = extract_reasoning_text_from_responses_payload(response_dict)
+        # The field the model was asked to write is the reasoning of the
+        # step; the provider's summary stands in where there is no field.
+        reasoning = extract_dspy_output_field_text(response_text, "reasoning")
         if not reasoning:
-            reasoning = extract_dspy_output_field_text(response_text, "reasoning") or ""
+            reasoning = extract_reasoning_text_from_responses_payload(response_dict)
         if reasoning:
             message["reasoning_content"] = reasoning
         return message
@@ -264,16 +266,18 @@ def extract_lm_response_message(response: Any) -> dict[str, Any] | None:
 
 def extract_lm_reasoning_text(response: Any) -> str | None:
     response_dict = response_to_dict(response)
-    responses_reasoning = extract_reasoning_text_from_responses_payload(response_dict)
-    if responses_reasoning:
-        return responses_reasoning
-
+    # The field the model was asked to write is the reasoning of the step. The
+    # provider's own reasoning stands in where the answer has no such field.
     response_text = extract_lm_response_preview(
         response, _precomputed_dict=response_dict
     )
     structured_reasoning = extract_dspy_output_field_text(response_text, "reasoning")
     if structured_reasoning:
         return structured_reasoning
+
+    responses_reasoning = extract_reasoning_text_from_responses_payload(response_dict)
+    if responses_reasoning:
+        return responses_reasoning
 
     message = extract_lm_response_message(response)
     if isinstance(message, dict):
@@ -301,7 +305,17 @@ def _json_field_text(text: str, start: int, field_name: str) -> str | None:
     try:
         parsed, _ = json.JSONDecoder().raw_decode(text, start)
     except (ValueError, RecursionError):
-        return None
+        # DSPy's JSON adapter repairs an answer that was cut off or is not
+        # quite JSON. Its leading field is still readable in that case.
+        leading = re.compile(
+            rf'\{{\s*"{re.escape(field_name)}"\s*:\s*("(?:[^"\\]|\\.)*")', re.DOTALL
+        ).match(text, start)
+        if leading is None:
+            return None
+        try:
+            parsed = {field_name: json.loads(leading.group(1), strict=False)}
+        except ValueError:
+            return None
     value = parsed.get(field_name) if isinstance(parsed, dict) else None
     if isinstance(value, str):
         return value.strip() or None

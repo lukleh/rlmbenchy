@@ -288,8 +288,11 @@ def execute_task_prediction(
         "model": run_config.model,
         "api_key": run_config.api_key,
         "request_kwargs": dict(run_config.request_kwargs),
-        "num_retries": run_config.num_retries,
     }
+    if "num_retries" not in run_config.request_kwargs:
+        # A profile's own retry count stands; without one a failed call is
+        # not repeated.
+        build_lm_kwargs["num_retries"] = run_config.num_retries
     if run_config.lm_transport != "auto":
         build_lm_kwargs["lm_transport"] = run_config.lm_transport
     lm = build_lm_fn(**build_lm_kwargs)

@@ -126,13 +126,18 @@ A failed call differs in three ways:
 - DSPy retries it, not LiteLLM. With `num_retries` above zero, only a rate
   limit, a timeout, a server error, or a connection error is retried, after
   1, 2, 4, … seconds. Under 3.2.1 LiteLLM retried every error, a rejected
-  request or a bad key included. Task runs set `num_retries = 0`.
+  request or a bad key included. Task runs set `num_retries = 0` for the
+  main LM unless its profile sets `num_retries` under `[lm.request]`. A
+  sub-model built from `sub_lm_profile` keeps DSPy's default of three
+  retries, as it did before the upgrade.
 - A failed step is sent once. Under 3.2.1 the adapters sent it again in
   another format, whatever the error was: `auto` mode repeated a failed chat
   request in JSON format, and JSON format tried a strict schema first and
   plain JSON mode second. One failed step was up to three requests there,
   with `num_retries = 0`. DSPy 3.5 moves to JSON format only when an answer
-  does not parse.
+  does not parse. In `auto` mode that second request used to rescue a step
+  from a passing error such as a rate limit; now one such error ends the
+  task with `execution_error`, unless the profile sets `num_retries`.
 - The `error_type` of an `llm.error` event is DSPy's class name
   (`LMRateLimitError`, `LMInvalidRequestError`, `LMAuthError`, …) where it
   was LiteLLM's (`RateLimitError`, `BadRequestError`,
@@ -152,6 +157,25 @@ An answered call differs in three ways:
   list as reasoning-capable.
 - `llm_query` returns an empty string for a reply without content. 3.2.1
   returned the text `None`.
+
+Three rarer texts that the model reads in its step history differ too:
+
+- A failed `llm_query` shows DSPy's error class, the model name, and for a
+  rate limit DSPy's multi-line advice to the application author.
+- Code or output that contains DSPy's custom-type markers keeps them as
+  `[CUSTOM-TYPE-START]` / `[CUSTOM-TYPE-END]` text in one message. 3.2.1
+  split the message at the markers.
+- The type error after a `SUBMIT` with a value outside a `Literal` is
+  pydantic's message.
+
+The `xml` adapter mode is new with 3.5 and stricter than the others: DSPy's
+XML adapter fails a step whose `<reasoning>` element is empty or that
+carries a field the signature does not have.
+
+In the run log, `reasoning_text` of `llm.response` is the `reasoning` field
+the model wrote whenever the prompt asked for one, on every transport. The
+provider's own reasoning or summary stands in only where the answer has no
+such field.
 
 Four DSPy 3.5 defaults are deliberately not taken, each in one place:
 

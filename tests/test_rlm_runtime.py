@@ -1867,3 +1867,42 @@ def test_forward_real_repl_custom_llm_query_tool_overrides_builtin() -> None:
     assert result.answer == "custom:demo task"
     assert _telemetry(rlm).final_outputs == _answer_outputs("custom:demo task")
     assert _telemetry(rlm).error is None
+
+
+@pytest.mark.parametrize(
+    ("request_kwargs", "expected"),
+    [({}, 0), ({"num_retries": 2}, 2)],
+)
+def test_run_task_builds_main_lm_with_the_retry_count_in_force(
+    tmp_path, request_kwargs: dict[str, int], expected: int
+) -> None:
+    """A task run leaves retries off, so a failed call is sent once. A
+    profile that sets `num_retries` under `[lm.request]` gets its own count."""
+    built: list[dict[str, object]] = []
+
+    class _StopHere(Exception):
+        pass
+
+    def _build_lm(**kwargs: object) -> object:
+        built.append(kwargs)
+        raise _StopHere
+
+    with pytest.raises(_StopHere):
+        run_task(
+            signature=_Signature,
+            run_config=RLMRunConfig(
+                api_base="https://example.invalid/v1",
+                model="openai/fake-model",
+                api_key="test-key",
+                request_kwargs=request_kwargs,
+            ),
+            task_inputs={"task": "demo task"},
+            logger=RLMLogger(log_dir=tmp_path),
+            runtime=_NoopRuntime(),  # type: ignore[arg-type]
+            build_lm_fn=_build_lm,
+            configure_fn=lambda **kwargs: None,
+        )
+
+    (kwargs,) = built
+    lm = build_lm(**kwargs)  # type: ignore[arg-type]
+    assert lm.num_retries == expected

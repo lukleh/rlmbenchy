@@ -273,6 +273,22 @@ def test_extract_reasoning_from_chatgpt_responses_summary() -> None:
     assert extract_reasoning(_chatgpt_responses_payload()) == "I verified via SUBMIT."
 
 
+def test_extract_reasoning_prefers_written_field_over_responses_summary() -> None:
+    """The ChatGPT transport keeps the `reasoning` field in the prompt, so
+    what the model wrote there is the reasoning of the step. A summary the
+    profile asked for comes with it."""
+    payload = _chatgpt_responses_payload()
+    payload["output"][0]["content"][0]["text"] = (
+        "[[ ## reasoning ## ]]\nInspect first.\n\n[[ ## code ## ]]\nprint(4)\n\n"
+        "[[ ## completed ## ]]"
+    )
+
+    assert extract_reasoning(payload) == "Inspect first."
+    message = extract_message(payload)
+    assert message is not None
+    assert message["reasoning_content"] == "Inspect first."
+
+
 def test_extract_reasoning_none_when_absent() -> None:
     assert extract_reasoning(_openai_chat_response()) is None
 
@@ -319,6 +335,10 @@ def test_extract_reasoning_none_for_none_response() -> None:
         pytest.param(
             '```json\n{"reasoning": "Add them.", "code": "print(4)"}\n```',
             id="json-fenced",
+        ),
+        pytest.param('{"reasoning": "Add them.", "code": "print(', id="json-cut-off"),
+        pytest.param(
+            '{"reasoning": "Add them.", "code": "print(4)",}', id="json-trailing-comma"
         ),
         pytest.param(
             'Here it is:\n{"reasoning": "Add them.", "code": "print(4)"}\nDone.',

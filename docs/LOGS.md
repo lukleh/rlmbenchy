@@ -269,12 +269,18 @@ Three producers, each at its natural boundary:
   LM's defaults, overridden by the options of that call. They appear under
   the names and in the shapes the provider got them: `reasoning_effort` or a
   `reasoning` object, a nested `response_format`, extra body fields at the
-  top level. Two exceptions: a token limit is always `max_tokens`, and the
-  ChatGPT transport lists the run `seed`, which never reaches that provider.
-  Credentials are redacted.
-- Token usage and cost on `llm.response` are those of the call itself, as
-  the provider reported them. Every candidate of an `n > 1` call is counted,
-  and a call answered from DSPy's cache has no usage and no cost.
+  top level. Known exceptions: a token limit is always `max_tokens`, an
+  `n > 1` call is listed with its `n` although DSPy sends one request per
+  candidate, and the ChatGPT transport lists the run `seed` and, on a plain
+  prompt call, other settings that never reach that provider.
+  The values of `api_key`, `authorization`, `auth_token` and `token` keys
+  are redacted, at any depth. A credential under another name, such as a
+  custom header in `extra_headers`, is logged as written.
+- Token usage and cost on `llm.response` are those of the call itself. The
+  token counts are the provider's. The cost is the provider's where it
+  reports one (OpenRouter), else LiteLLM's estimate from its price list.
+  Every candidate of an `n > 1` call is counted, and a call answered from
+  DSPy's cache has no usage and no cost.
 - Raw OTel records remain accessible; viewers project them but never hide them.
 
 ## Projection Layer

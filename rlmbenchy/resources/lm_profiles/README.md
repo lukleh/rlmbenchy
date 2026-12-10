@@ -61,12 +61,17 @@ How `[lm.request]` settings reach the provider:
   OpenAI-compatible server must accept the new name: recent llama.cpp
   builds do, older ones read only `max_tokens` and would ignore the limit.
   A profile that writes `max_completion_tokens` gets the same request.
+  Write one of the two; two different values are refused.
 - An OpenAI reasoning model on the LiteLLM path (`o1`, `o3`, `o4`, `o5` and
   every `gpt-5` name other than the `-chat` models; since DSPy 3.5 that
   includes dotted names such as `gpt-5.5`) needs `temperature = 1.0`, which
   is the default, and a token limit of at least 16000 or none. DSPy refuses
-  to build the LM for other values. The ChatGPT transport sends neither
+  to build the LM for another temperature or a smaller limit (it lets a
+  zero through). The ChatGPT transport sends neither
   setting and is not affected.
+- `num_retries` sets how often DSPy repeats a call that failed with a rate
+  limit, a timeout, a server error or a connection error. Without it the
+  main model's call is sent once and such an error ends the task.
 - For a model that LiteLLM lists as reasoning-capable, DSPy adds
   `reasoning_effort = "low"` to calls whose signature has a reasoning field,
   unless the profile sets `reasoning_effort` itself.
@@ -128,18 +133,21 @@ ChatGPT/Codex via your ChatGPT subscription:
   `[lm.request]`. A reasoning summary is requested only when a profile also
   sets `reasoning.summary`. No other key of the `reasoning` table is sent,
   a table without `effort` is sent with `medium`, and an effort outside
-  DSPy's list (`off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`)
-  fails the first call.
+  DSPy's list (`off` or `none`, `minimal`, `low`, `medium`, `high`, `xhigh`,
+  `max`) fails the first call.
 - The run seed is not sent. LiteLLM leaves `seed` out of Responses
   requests, as it did before DSPy 3.5.
 - That transport ignores normal sampling/token-limit knobs such as
   `temperature`, `top_p`, and `max_tokens`; `rlmbenchy` strips them if they are
   added manually instead of forwarding unsupported parameters.
-- Other settings the transport cannot carry are refused, not ignored:
-  connection settings (`headers`, `api_version`, `organization`,
-  `extra_query`) when the LM is built, and reasoning switches of other
-  servers (`chat_template_kwargs`, `reasoning_format`, `thinking`) on the
-  first call. `reasoning_effort` sets the effort like `reasoning.effort`.
+- Some other settings are refused: connection settings (`headers`,
+  `api_version`, `organization`, `extra_query`) when the LM is built, and
+  reasoning switches of other servers (`chat_template_kwargs`,
+  `reasoning_format`, `thinking`) on the first call. Any further key apart
+  from `reasoning`, `text` and `instructions` (`top_k`, `stop`,
+  `response_format`, `extra_body`, ...) is dropped without an error, as
+  before DSPy 3.5. `reasoning_effort` sets the effort like
+  `reasoning.effort`.
   A reasoning `summary` passed to a single call is not used; name it in the
   profile.
 - This is an experimental compatibility transport, not a stable OpenAI

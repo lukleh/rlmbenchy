@@ -501,6 +501,37 @@ def test_token_limit_is_sent_alike_under_either_name(
 
 
 @pytest.mark.parametrize(
+    "model", ["openrouter/openai/gpt-5.5", "openrouter/qwen/qwen3-14b"]
+)
+def test_token_limit_written_under_both_names(
+    model: str, sent_bodies: list[dict[str, Any]]
+) -> None:
+    """The same limit twice is one limit. Two different limits are refused
+    when the LM is built, with a message that names both."""
+
+    def build(limit: int) -> dspy.LM:
+        return build_lm(
+            api_base="https://openrouter.ai/api/v1",
+            model=model,
+            api_key="test-key",
+            request_kwargs={
+                "temperature": 1.0,
+                "max_tokens": 32000,
+                "max_completion_tokens": limit,
+            },
+            num_retries=0,
+        )
+
+    build(32000)("hello")
+    (body,) = sent_bodies
+    assert body["max_completion_tokens"] == 32000
+    assert "max_tokens" not in body
+
+    with pytest.raises(ValueError, match=r"32000.*max_completion_tokens \(64000\)"):
+        build(64000)
+
+
+@pytest.mark.parametrize(
     "setting",
     [{"temperature": 0.6}, {"max_tokens": 8000}, {"max_completion_tokens": 8000}],
 )

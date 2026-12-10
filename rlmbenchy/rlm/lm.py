@@ -291,9 +291,16 @@ def build_lm(
     # request options they carry.
     kwargs.setdefault("engine", "litellm")
     _send_reasoning_object_as_written(kwargs)
-    if kwargs.get("max_tokens") is None and "max_completion_tokens" in kwargs:
+    if "max_completion_tokens" in kwargs:
         # DSPy has one token limit, `max_tokens`, and sends it under the name
         # each route takes. For an OpenAI reasoning model it crashes on the
         # other spelling.
-        kwargs["max_tokens"] = kwargs.pop("max_completion_tokens")
+        limit = kwargs.pop("max_completion_tokens")
+        if kwargs.get("max_tokens") is None:
+            kwargs["max_tokens"] = limit
+        elif limit is not None and limit != kwargs["max_tokens"]:
+            raise ValueError(
+                f"max_tokens ({kwargs['max_tokens']}) and max_completion_tokens "
+                f"({limit}) are one setting; set one of them."
+            )
     return dspy.LM(model_name, model_type=model_type, **kwargs)
