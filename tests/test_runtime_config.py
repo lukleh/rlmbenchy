@@ -102,7 +102,7 @@ def test_load_bench_run_config_with_referenced_lm_profile(tmp_path: Path) -> Non
         (
             "[lm]\n"
             'api_base = "https://chatgpt.com/backend-api/codex"\n'
-            'model = "chatgpt/gpt-5.6-terra"\n'
+            'model = "chatgpt/gpt-6.2-sol"\n'
         ),
         encoding="utf-8",
     )
@@ -126,7 +126,7 @@ def test_load_bench_run_config_with_referenced_lm_profile(tmp_path: Path) -> Non
     assert config.workload.task_limit == 2
     assert config.lm.model == "openrouter/openai/gpt-oss-20b"
     assert config.sub_lm is not None
-    assert config.sub_lm.model == "chatgpt/gpt-5.6-terra"
+    assert config.sub_lm.model == "chatgpt/gpt-6.2-sol"
     assert config.repl.backend == "local"
 
 
@@ -169,7 +169,7 @@ def test_load_bench_run_config_with_inline_main_and_inline_sub(
             "\n"
             "[sub_lm]\n"
             'api_base = "https://chatgpt.com/backend-api/codex"\n'
-            'model = "chatgpt/gpt-5.6-terra"\n'
+            'model = "chatgpt/gpt-6.2-sol"\n'
         ),
         encoding="utf-8",
     )
@@ -178,7 +178,7 @@ def test_load_bench_run_config_with_inline_main_and_inline_sub(
 
     assert config.lm.model == "openrouter/openai/gpt-oss-20b"
     assert config.sub_lm is not None
-    assert config.sub_lm.model == "chatgpt/gpt-5.6-terra"
+    assert config.sub_lm.model == "chatgpt/gpt-6.2-sol"
 
 
 def test_load_bench_run_config_with_inline_main_and_reference_sub(
@@ -189,7 +189,7 @@ def test_load_bench_run_config_with_inline_main_and_reference_sub(
         (
             "[lm]\n"
             'api_base = "https://chatgpt.com/backend-api/codex"\n'
-            'model = "chatgpt/gpt-5.6-terra"\n'
+            'model = "chatgpt/gpt-6.2-sol"\n'
         ),
         encoding="utf-8",
     )
@@ -210,7 +210,7 @@ def test_load_bench_run_config_with_inline_main_and_reference_sub(
 
     assert config.lm.model == "openrouter/openai/gpt-oss-20b"
     assert config.sub_lm is not None
-    assert config.sub_lm.model == "chatgpt/gpt-5.6-terra"
+    assert config.sub_lm.model == "chatgpt/gpt-6.2-sol"
 
 
 def test_load_bench_run_config_with_reference_main_and_inline_sub(
@@ -233,7 +233,7 @@ def test_load_bench_run_config_with_reference_main_and_inline_sub(
             "\n"
             "[sub_lm]\n"
             'api_base = "https://chatgpt.com/backend-api/codex"\n'
-            'model = "chatgpt/gpt-5.6-terra"\n'
+            'model = "chatgpt/gpt-6.2-sol"\n'
         ),
         encoding="utf-8",
     )
@@ -242,7 +242,7 @@ def test_load_bench_run_config_with_reference_main_and_inline_sub(
 
     assert config.lm.model == "openrouter/openai/gpt-oss-20b"
     assert config.sub_lm is not None
-    assert config.sub_lm.model == "chatgpt/gpt-5.6-terra"
+    assert config.sub_lm.model == "chatgpt/gpt-6.2-sol"
 
 
 def test_load_bench_run_config_rejects_both_inline_and_reference_for_sub_lm(
@@ -315,7 +315,7 @@ def test_load_bench_run_config_expands_env_vars_in_log_dir(
     config_path.write_text(
         (
             'workload = "tasks_v0"\n'
-            'lm_profile = "model-chatgpt-gpt-5.6-terra_low"\n'
+            'lm_profile = "model-chatgpt-gpt-6.2-sol_low"\n'
             'log_dir = "${RLM_TEST_LOG_ROOT}/run-logs"\n'
         ),
         encoding="utf-8",
@@ -335,7 +335,7 @@ def test_load_bench_run_config_expands_short_env_var_in_log_dir(
     config_path.write_text(
         (
             'workload = "tasks_v0"\n'
-            'lm_profile = "model-chatgpt-gpt-5.6-terra_low"\n'
+            'lm_profile = "model-chatgpt-gpt-6.2-sol_low"\n'
             'log_dir = "$RLM_TEST_LOG_ROOT_SHORT/run-logs"\n'
         ),
         encoding="utf-8",
@@ -356,7 +356,7 @@ def test_load_bench_run_config_expands_tilde_in_log_dir(
     config_path.write_text(
         (
             'workload = "tasks_v0"\n'
-            'lm_profile = "model-chatgpt-gpt-5.6-terra_low"\n'
+            'lm_profile = "model-chatgpt-gpt-6.2-sol_low"\n'
             'log_dir = "~/rlm-logs"\n'
         ),
         encoding="utf-8",
@@ -376,7 +376,7 @@ def test_load_bench_run_config_resolves_relative_log_dir_from_config_dir(
     config_path.write_text(
         (
             'workload = "tasks_v0"\n'
-            'lm_profile = "model-chatgpt-gpt-5.6-terra_low"\n'
+            'lm_profile = "model-chatgpt-gpt-6.2-sol_low"\n'
             'log_dir = "./logs"\n'
         ),
         encoding="utf-8",
@@ -393,7 +393,7 @@ def test_load_bench_run_config_accepts_absolute_log_dir(tmp_path: Path) -> None:
     config_path.write_text(
         (
             'workload = "tasks_v0"\n'
-            'lm_profile = "model-chatgpt-gpt-5.6-terra_low"\n'
+            'lm_profile = "model-chatgpt-gpt-6.2-sol_low"\n'
             f'log_dir = "{absolute}"\n'
         ),
         encoding="utf-8",
@@ -405,11 +405,11 @@ def test_load_bench_run_config_accepts_absolute_log_dir(tmp_path: Path) -> None:
 
 
 def test_resolve_lm_profile_path_accepts_names_with_dots() -> None:
-    resolved = resolve_lm_profile_path("model-chatgpt-gpt-5.6-terra_low")
+    resolved = resolve_lm_profile_path("model-chatgpt-gpt-6.2-sol_low")
 
     assert (
         resolved
-        == (BUNDLED_LM_PROFILES_DIR / "model-chatgpt-gpt-5.6-terra_low.toml").resolve()
+        == (BUNDLED_LM_PROFILES_DIR / "model-chatgpt-gpt-6.2-sol_low.toml").resolve()
     )
 
 

@@ -95,7 +95,7 @@ Live profile tests:
   checks, use
   `uv run pytest -m live_llm tests/test_lm_profile_*.py -q -s -rs`.
 - To smoke just one profile, target its parametrized case, for example
-  `uv run pytest -m live_llm 'tests/test_lm_profile_all_live.py::test_live_bundled_lm_profile_answers[model-chatgpt-gpt-5.6-terra_medium]' -q -s -rs`.
+  `uv run pytest -m live_llm 'tests/test_lm_profile_all_live.py::test_live_bundled_lm_profile_answers[model-chatgpt-gpt-6.2-sol_medium]' -q -s -rs`.
 - Live tests print progress before each endpoint call. The generic all-profile
   smoke also prints the profile filename, endpoint, model, request kwargs,
   prompt, and a truncated response preview.
@@ -111,17 +111,22 @@ Live profile tests:
 
 ChatGPT/Codex via your ChatGPT subscription:
 
-- Recommended GPT-5.6 profiles:
-- `model-chatgpt-gpt-5.6-sol_<effort>.toml` for complex, open-ended work.
-- `model-chatgpt-gpt-5.6-terra_<effort>.toml` for balanced everyday work.
-- `model-chatgpt-gpt-5.6-luna_<effort>.toml` for fast, repeatable work.
+- GPT-6.2 profiles:
+- `model-chatgpt-gpt-6.2-sol_<effort>.toml`, the fast go-to model for coding
+  and everyday work.
+- `model-chatgpt-gpt-6.2-astra_<effort>.toml`, the most capable model, for
+  complex work.
+- GPT-6.2 has no Terra or Luna variant. The backend's nearest models are
+  `gpt-6.1-terra` and `gpt-6-luna`; no profile is bundled for them.
 - Each model has `low`, `medium`, `high`, `xhigh`, and `max` effort variants.
-  Start with `medium` and increase it only when the task needs more depth.
+  Start with the model's default in Codex (`medium` for Sol, `low` for
+  Astra) and increase it only when the task needs more depth.
 - `ultra` is intentionally not a profile effort: in Codex it is an
   orchestration mode that delegates work to subagents, which a single
   subscription-backed Responses request cannot reproduce.
-- The `gpt-5.5` profiles are gone: the ChatGPT backend no longer serves
-  that model to a subscription account.
+- The `gpt-5.5` and `gpt-5.6` profiles are gone: the ChatGPT backend has
+  stopped serving `gpt-5.5` to a subscription account and is retiring
+  `gpt-5.6`.
 - These target `https://chatgpt.com/backend-api/codex` and the runtime now
   translates requests onto the subscription-backed `responses` transport.
 - The bundled ChatGPT profiles set `transport = "chatgpt_responses"` explicitly
@@ -358,8 +363,8 @@ How this repo handles it (current state):
    pins `build_lm(...).supports_reasoning is True` for the same four
    through DSPy. If a future `dspy` or `litellm` bump regresses either,
    these tests fail before the change lands.
-4. `rlmbenchy/_litellm_bootstrap.py` overlays `gpt-5.5` and the GPT-5.6
-   Sol/Terra/Luna family into LiteLLM's pinned local model map because the
+4. `rlmbenchy/_litellm_bootstrap.py` overlays `gpt-5.5` and the GPT-6.2
+   Sol and Astra models into LiteLLM's pinned local model map because the
    pinned LiteLLM data predates those models. This keeps LiteLLM's provider
    routing and native streaming detection deterministic. The ChatGPT
    transport does not take its capabilities from the map: it is a custom

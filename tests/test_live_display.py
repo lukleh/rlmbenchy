@@ -189,7 +189,7 @@ class TestOutcomeDisplay:
                 step_index=1,
                 data={
                     "request_index": 1,
-                    "model": "openai/gpt-5.6-terra",
+                    "model": "openai/gpt-6.2-sol",
                     "messages": [
                         {"role": "system", "content": "Follow the contract exactly."},
                         {"role": "user", "content": "Solve the task from scratch."},

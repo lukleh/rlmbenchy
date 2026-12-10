@@ -27,7 +27,7 @@ def test_load_config_parses_optional_lm_auth_fields(tmp_path: Path) -> None:
         """
 [lm]
 api_base = "https://chatgpt.com/backend-api/codex"
-model = "chatgpt/gpt-5.6-terra"
+model = "chatgpt/gpt-6.2-sol"
 api_key_env = "CHATGPT_TEST_KEY"
 """.strip(),
         encoding="utf-8",
@@ -36,7 +36,7 @@ api_key_env = "CHATGPT_TEST_KEY"
     config = load_lm_profile(config_path)
 
     assert config.api_base == "https://chatgpt.com/backend-api/codex"
-    assert config.model == "chatgpt/gpt-5.6-terra"
+    assert config.model == "chatgpt/gpt-6.2-sol"
     assert config.api_key is None
     assert config.api_key_env == "CHATGPT_TEST_KEY"
 
@@ -49,7 +49,7 @@ def test_load_config_preserves_reasoning_effort_without_allowlist(
         """
 [lm]
 api_base = "https://chatgpt.com/backend-api/codex"
-model = "chatgpt/gpt-5.6-terra"
+model = "chatgpt/gpt-6.2-sol"
 
 [lm.request]
 reasoning = { effort = "future-tier" }
@@ -68,7 +68,7 @@ def test_load_config_parses_explicit_lm_transport(tmp_path: Path) -> None:
         """
 [lm]
 api_base = "https://chatgpt.com/backend-api/codex"
-model = "chatgpt/gpt-5.6-terra"
+model = "chatgpt/gpt-6.2-sol"
 transport = "chatgpt_responses"
 """.strip(),
         encoding="utf-8",
@@ -146,7 +146,7 @@ _CHATGPT_API_BASE = "https://chatgpt.com/backend-api/codex"
 def _chatgpt_lm(**request_kwargs: object) -> dspy.LM:
     return build_lm(
         api_base=_CHATGPT_API_BASE,
-        model="chatgpt/gpt-5.6-terra",
+        model="chatgpt/gpt-6.2-sol",
         api_key="access-123",
         request_kwargs=dict(request_kwargs),
         num_retries=0,
@@ -187,12 +187,12 @@ def test_build_lm_uses_codex_headers_for_chatgpt(monkeypatch) -> None:
 
     lm = build_lm(
         api_base=_CHATGPT_API_BASE,
-        model="chatgpt/gpt-5.6-terra",
+        model="chatgpt/gpt-6.2-sol",
         api_key="",
         request_kwargs={"reasoning": {"effort": "high"}, "timeout": 30},
     )
 
-    assert lm.model == "openai/gpt-5.6-terra"
+    assert lm.model == "openai/gpt-6.2-sol"
     assert lm.model_type == "responses"
     assert lm.cache is False
     engine = lm.engine
@@ -245,7 +245,7 @@ def test_build_lm_fails_fast_for_official_codex_shape() -> None:
     with pytest.raises(RuntimeError, match="backend-api/codex"):
         build_lm(
             api_base="https://chatgpt.com/backend-api",
-            model="chatgpt/gpt-5.6-terra",
+            model="chatgpt/gpt-6.2-sol",
             api_key="access-123",
         )
 
@@ -265,7 +265,7 @@ def test_build_lm_rejects_chatgpt_responses_transport_for_non_chatgpt_api_base()
 def test_validate_supported_parameters_skips_non_openrouter_silently(capsys) -> None:
     validate_supported_parameters_for_openrouter(
         api_base="https://chatgpt.com/backend-api/codex",
-        model="chatgpt/gpt-5.6-terra",
+        model="chatgpt/gpt-6.2-sol",
         supported_parameter_mode="warn",
         ignore_unsupported_parameters=frozenset(),
         request_params={"temperature": 1.0},
@@ -357,7 +357,7 @@ def test_chatgpt_engine_sends_streamed_responses_request(
 
     assert response.text == "Final answer"
     (call,) = calls
-    assert call["model"] == "openai/gpt-5.6-terra"
+    assert call["model"] == "openai/gpt-6.2-sol"
     assert call["api_base"] == _CHATGPT_API_BASE
     assert call["api_key"] == "access-123"
     assert call["stream"] is True
@@ -460,7 +460,7 @@ def test_failed_chatgpt_call_prints_no_litellm_banner() -> None:
         lm_module.resolve_chatgpt_auth = lambda **kwargs: None
         lm = lm_module.build_lm(
             api_base="https://chatgpt.com/backend-api/codex",
-            model="chatgpt/gpt-5.6-terra",
+            model="chatgpt/gpt-6.2-sol",
             api_key="test-key",
             lm_transport="chatgpt_responses",
             num_retries=0,
@@ -495,7 +495,7 @@ def test_chatgpt_engine_maps_context_window_error(
     monkeypatch.setattr("litellm.responses", _raise_context_window)
     lm = _chatgpt_lm()
 
-    with pytest.raises(DspyContextWindowExceededError, match="openai/gpt-5.6-terra"):
+    with pytest.raises(DspyContextWindowExceededError, match="openai/gpt-6.2-sol"):
         lm("hello")
 
 
@@ -504,7 +504,7 @@ def test_chatgpt_lm_returns_outputs_and_records_history(
 ) -> None:
     raw_response = {
         "id": "resp_123",
-        "model": "gpt-5.6-terra",
+        "model": "gpt-6.2-sol",
         "status": "completed",
         "usage": {"input_tokens": 5, "output_tokens": 7, "total_tokens": 12},
         "output": [
@@ -540,5 +540,5 @@ def test_chatgpt_lm_returns_outputs_and_records_history(
     assert entry["usage"]["prompt_tokens"] == 5
     assert entry["usage"]["completion_tokens"] == 7
     assert entry["usage"]["total_tokens"] == 12
-    assert entry["response_model"] == "gpt-5.6-terra"
+    assert entry["response_model"] == "gpt-6.2-sol"
     assert entry["model_type"] == "responses"

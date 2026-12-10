@@ -583,16 +583,18 @@ def test_chatgpt_profile_sends_reasoning_as_written(
         {"max_completion_tokens": 4096},
     ],
 )
+@pytest.mark.parametrize("model", ["chatgpt/gpt-6.2-sol", "chatgpt/gpt-5.5"])
 def test_chatgpt_transport_drops_sampling_and_length_settings(
-    setting: dict[str, Any], sent_bodies: list[dict[str, Any]]
+    model: str, setting: dict[str, Any], sent_bodies: list[dict[str, Any]]
 ) -> None:
     """A ChatGPT profile that sets one still builds and runs, and the setting
-    is not sent: the backend rejects all four. DSPy alone would refuse a
-    temperature or a small token limit at build time for these reasoning
-    models. The request log does not list a setting that was not sent."""
+    is not sent: the backend rejects all four. For a `gpt-5` name DSPy alone
+    would refuse a temperature or a small token limit at build time; its
+    rule does not cover `gpt-6` names. The request log does not list a
+    setting that was not sent."""
     lm = build_lm(
         api_base=CHATGPT_CODEX_API_BASE,
-        model="chatgpt/gpt-5.6-terra",
+        model=model,
         api_key="test-key",
         request_kwargs={"reasoning": {"effort": "low"}, **setting},
         lm_transport="chatgpt_responses",
@@ -622,7 +624,7 @@ def test_chatgpt_request_carries_the_codex_account(
     )
     lm = build_lm(
         api_base=CHATGPT_CODEX_API_BASE,
-        model="chatgpt/gpt-5.6-terra",
+        model="chatgpt/gpt-6.2-sol",
         api_key="",
         request_kwargs={"reasoning": {"effort": "low"}},
         lm_transport="chatgpt_responses",
@@ -654,7 +656,7 @@ def test_chatgpt_profile_instructions_reach_the_request(
     ):
         lm = build_lm(
             api_base=CHATGPT_CODEX_API_BASE,
-            model="chatgpt/gpt-5.6-terra",
+            model="chatgpt/gpt-6.2-sol",
             api_key="test-key",
             request_kwargs=request_kwargs,
             lm_transport="chatgpt_responses",
@@ -681,7 +683,7 @@ def test_chatgpt_request_log_shows_the_options_that_were_sent(
     summary the profile did not ask for, and the options of the call."""
     lm = build_lm(
         api_base=CHATGPT_CODEX_API_BASE,
-        model="chatgpt/gpt-5.6-terra",
+        model="chatgpt/gpt-6.2-sol",
         api_key="test-key",
         request_kwargs={"reasoning": dict(reasoning)},
         lm_transport="chatgpt_responses",
@@ -765,7 +767,7 @@ _TRANSPORTS = [
     pytest.param(
         {
             "api_base": CHATGPT_CODEX_API_BASE,
-            "model": "chatgpt/gpt-5.6-terra",
+            "model": "chatgpt/gpt-6.2-sol",
             "lm_transport": "chatgpt_responses",
         },
         id="chatgpt",

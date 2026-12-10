@@ -267,8 +267,10 @@ def build_lm(
     kwargs.update(extra_kwargs)
 
     if use_chatgpt_responses_lm:
-        # DSPy refuses a sampling or length setting on a reasoning model
-        # unless it has the one value OpenAI's public API takes.
+        # The backend rejects these. For a model name DSPy counts as an
+        # OpenAI reasoning model (`gpt-5` names, not `gpt-6`) DSPy would
+        # also refuse a sampling or length setting unless it has the one
+        # value OpenAI's public API takes.
         for name in _CHATGPT_REJECTED_SETTINGS:
             kwargs.pop(name, None)
         # Client settings belong to the engine: DSPy refuses them on an LM
