@@ -31,7 +31,7 @@ from rlmbenchy.runtime_config import (
 )
 
 # Provider options the ChatGPT backend accepts next to the canonical request.
-_CHATGPT_PASSTHROUGH_EXTENSIONS = ("text",)
+_CHATGPT_PASSTHROUGH_EXTENSIONS = ("text", "instructions")
 # Sampling and length settings the ChatGPT backend rejects. A profile that
 # sets one still builds; the setting is not sent.
 _CHATGPT_REJECTED_SETTINGS = (
@@ -193,7 +193,10 @@ def _send_reasoning_object_as_written(kwargs: dict[str, Any]) -> None:
     for every model it does not list as reasoning-capable. Carried in
     ``extra_body``, the object reaches the request body as the profile wrote
     it, and DSPy handles a signature's reasoning field as it does for a
-    profile without the setting.
+    profile without the setting: for a model with native reasoning it drops
+    the field from the prompt and asks for low effort. An object that turns
+    reasoning off keeps the field in the prompt instead, and no effort is
+    asked for.
 
     This covers the settings an LM is built with, on LiteLLM's
     OpenAI-compatible routes. A ``reasoning`` passed to one call is still
@@ -201,12 +204,18 @@ def _send_reasoning_object_as_written(kwargs: dict[str, Any]) -> None:
     the one built here.
     """
 
-    reasoning = kwargs.get("reasoning")
-    if not isinstance(reasoning, dict):
-        return
     extra_body = dict(kwargs.get("extra_body") or {})
-    extra_body.setdefault("reasoning", kwargs.pop("reasoning"))
-    kwargs["extra_body"] = extra_body
+    if isinstance(kwargs.get("reasoning"), dict):
+        extra_body.setdefault("reasoning", kwargs.pop("reasoning"))
+        kwargs["extra_body"] = extra_body
+    # The object may also have been written under `extra_body` itself.
+    sent = extra_body.get("reasoning")
+    if isinstance(sent, dict) and (
+        sent.get("enabled") is False or sent.get("effort") in ("none", "off")
+    ):
+        # DSPy reads an effort of None as reasoning switched off: it keeps
+        # the reasoning field of a signature and sends no effort of its own.
+        kwargs.setdefault("reasoning_effort", None)
 
 
 def build_lm(

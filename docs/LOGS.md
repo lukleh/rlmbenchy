@@ -266,13 +266,15 @@ Three producers, each at its natural boundary:
   layer from child events. Never duplicated into terminal events.
 - Lineage is explicit on every relevant event through `rlmbenchy.*` attributes.
 - `llm.request` records the generation options the call was sent with: the
-  LM's defaults, overridden by the options of that call. They appear under
-  the names and in the shapes the provider got them: `reasoning_effort` or a
-  `reasoning` object, a nested `response_format`, extra body fields at the
-  top level. Known exceptions: a token limit is always `max_tokens`, an
-  `n > 1` call is listed with its `n` although DSPy sends one request per
-  candidate, and the ChatGPT transport lists the run `seed` and, on a plain
-  prompt call, other settings that never reach that provider.
+  LM's defaults, overridden by the options of that call. They are read from
+  the request DSPy built, so a default the call cleared and a setting the
+  transport drops are absent. The ChatGPT transport sends no sampling,
+  length or seed setting, so its requests list none, the run `seed`
+  included; a profile's `instructions` are listed. The options appear under the names and in the shapes the
+  provider got them: `reasoning_effort` or a `reasoning` object, a nested
+  `response_format`, extra body fields at the top level. Known exceptions:
+  a token limit is always `max_tokens`, and an `n > 1` call is listed with
+  its `n` although DSPy sends one request per candidate.
   The values of `api_key`, `authorization`, `auth_token` and `token` keys
   are redacted, at any depth. A credential under another name, such as a
   custom header in `extra_headers`, is logged as written.

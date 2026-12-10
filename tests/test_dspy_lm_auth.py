@@ -314,6 +314,58 @@ def test_validate_supported_parameters_error_mode_raises(
         )
 
 
+@pytest.mark.parametrize(
+    ("supported", "request_params"),
+    [
+        # DSPy and LiteLLM act on these themselves; no provider lists them.
+        ({"temperature"}, {"num_retries": 2}),
+        ({"temperature"}, {"timeout": 120, "cache": False}),
+        ({"temperature"}, {"extra_headers": {"X-Title": "bench"}}),
+        # One token limit under two names.
+        ({"max_tokens"}, {"max_completion_tokens": 2000}),
+        ({"max_completion_tokens"}, {"max_tokens": 2000}),
+    ],
+)
+def test_validate_supported_parameters_accepts_client_settings_and_limit_names(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    supported: set[str],
+    request_params: dict[str, object],
+) -> None:
+    monkeypatch.setattr(
+        "rlmbenchy.lm_config.fetch_openrouter_supported_parameters",
+        lambda model: supported,
+    )
+
+    validate_supported_parameters_for_openrouter(
+        api_base="https://openrouter.ai/api/v1",
+        model="openrouter/openai/gpt-oss-20b",
+        supported_parameter_mode="error",
+        ignore_unsupported_parameters=frozenset(),
+        request_params=dict(request_params),
+    )
+
+    assert capsys.readouterr().err == ""
+
+
+def test_validate_supported_parameters_still_refuses_an_unlisted_token_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "rlmbenchy.lm_config.fetch_openrouter_supported_parameters",
+        lambda model: {"temperature"},
+    )
+
+    with pytest.raises(ValueError, match="max_tokens"):
+        validate_supported_parameters_for_openrouter(
+            api_base="https://openrouter.ai/api/v1",
+            model="openrouter/openai/gpt-oss-20b",
+            supported_parameter_mode="error",
+            ignore_unsupported_parameters=frozenset(),
+            request_params={"max_tokens": 2000, "num_retries": 2},
+        )
+
+
 def test_chatgpt_engine_sends_streamed_responses_request(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

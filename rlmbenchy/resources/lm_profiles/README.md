@@ -74,7 +74,14 @@ How `[lm.request]` settings reach the provider:
   main model's call is sent once and such an error ends the task.
 - For a model that LiteLLM lists as reasoning-capable, DSPy adds
   `reasoning_effort = "low"` to calls whose signature has a reasoning field,
-  unless the profile sets `reasoning_effort` itself.
+  unless the profile sets `reasoning_effort` itself. That holds next to a
+  `reasoning` table too. A table that turns reasoning off
+  (`enabled = false`, or `effort = "none"` or `"off"`) is the exception: no
+  effort is added, and the model writes its reasoning as a field.
+- `num_retries`, `timeout`, `cache` and `extra_headers` are acted on by DSPy
+  and LiteLLM, not sent to the provider, so the OpenRouter parameter check
+  skips them. It takes `max_tokens` and `max_completion_tokens` for one
+  setting.
 - Known gap: `provider` (OpenRouter routing preferences) is not sent.
   `dspy.LM` takes `provider` as an argument of its own, so the value never
   reaches the request body, and OpenRouter applies its default routing. This

@@ -9,6 +9,7 @@ if TYPE_CHECKING:
     from rlmbenchy.logger.rlm_logger import RLMLogger
 
 import dspy
+from dspy.clients.requests import CLIENT_KEYS, EXECUTION_KEYS, build_request
 from dspy.lm15 import Request, Response
 from dspy.primitives.code_interpreter import FinalOutput
 from dspy.utils.callback import ACTIVE_CALL_ID, BaseCallback
@@ -109,6 +110,59 @@ def _request_as_sent(lm: Any, request: Request) -> Request:
     return as_sent(request) if callable(as_sent) else request
 
 
+def _logged_request_options(
+    lm: Any, raw_prompt: Any, call_options: dict[str, Any]
+) -> dict[str, Any]:
+    """The settings one call goes out with, for the request log.
+
+    The generation options are read from the canonical request, which is
+    where DSPy has merged the LM's defaults with the options of the call. The
+    defaults are not read a second time: they would bring back a setting the
+    call cleared or the transport drops, and a token limit under a second
+    name. Connection settings and the candidate count are not part of a
+    request and come from the LM and the call.
+    """
+
+    defaults = dict(getattr(lm, "kwargs", {}) or {})
+    settings = {**defaults, **call_options}
+    request = raw_prompt
+    if isinstance(raw_prompt, str):
+        try:
+            # DSPy builds the request of a prompt call the same way.
+            request = build_request(
+                lm,
+                raw_prompt,
+                {
+                    key: value
+                    for key, value in call_options.items()
+                    if key not in EXECUTION_KEYS
+                },
+            )
+        except Exception:
+            # The call itself fails on these options; log them as given.
+            return settings
+    if not isinstance(request, Request):
+        return settings
+    logged = {
+        key: value
+        for key, value in settings.items()
+        if key in CLIENT_KEYS or key in EXECUTION_KEYS
+    }
+    logged.update(
+        _request_options(
+            _request_as_sent(lm, request),
+            str(getattr(lm, "model_type", None) or "chat"),
+        )
+    )
+    if isinstance(raw_prompt, str):
+        # A prompt call sends its tools as they were given. The request
+        # holds them in DSPy's own form.
+        for name in ("tools", "tool_choice"):
+            if settings.get(name) is not None:
+                logged[name] = settings[name]
+    return logged
+
+
 class LMLoggingCallback(BaseCallback):
     """DSPy callback that emits call-level telemetry events.
 
@@ -201,18 +255,7 @@ class LMLoggingCallback(BaseCallback):
             # DSPy also takes the request by keyword: lm(request=...).
             raw_prompt = request_kwargs.pop("request", None)
         prompt, payload_messages = _prompt_and_messages(raw_prompt)
-        merged_kwargs = {
-            **dict(getattr(instance, "kwargs", {}) or {}),
-            **request_kwargs,
-        }
-        if isinstance(raw_prompt, Request):
-            # An adapter call carries its generation options in the request.
-            merged_kwargs.update(
-                _request_options(
-                    _request_as_sent(instance, raw_prompt),
-                    str(getattr(instance, "model_type", None) or "chat"),
-                )
-            )
+        merged_kwargs = _logged_request_options(instance, raw_prompt, request_kwargs)
         extra_body = merged_kwargs.pop("extra_body", None)
         if isinstance(extra_body, dict):
             # The client library sends these as fields of the request body.

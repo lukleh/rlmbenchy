@@ -17,6 +17,7 @@ from typing import Any
 import dspy
 import httpx
 import pytest
+from dspy.utils.exceptions import AdapterParseError
 
 from rlmbenchy.chatgpt_auth import (
     CHATGPT_CODEX_API_BASE,
@@ -229,7 +230,7 @@ def _logged_options(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
         {
             key: value
             for key, value in event["data"]["request_kwargs"].items()
-            if key not in _CONNECTION_SETTINGS and value is not None
+            if key not in _CONNECTION_SETTINGS
         }
         for event in domain_events_from_otel_records(records)
         if event.get("event_type") == "llm.request"
@@ -455,6 +456,68 @@ def test_reasoning_object_reaches_the_provider_as_written(
     assert "reasoning_effort" not in body
 
 
+@pytest.mark.parametrize(
+    "model", ["openrouter/qwen/qwen3-14b", "openrouter/qwen/qwen3.5-27b"]
+)
+@pytest.mark.parametrize("reasoning", [{"enabled": False}, {"effort": "none"}])
+@pytest.mark.parametrize("written_under", ["reasoning", "extra_body"])
+def test_reasoning_object_that_turns_reasoning_off_is_honoured_on_a_step(
+    model: str,
+    reasoning: dict[str, Any],
+    written_under: str,
+    sent_bodies: list[dict[str, Any]],
+) -> None:
+    """The RLM action path. With reasoning turned off the model has to write
+    its reasoning as a field, and DSPy must not ask for an effort of its own
+    next to the object. For a reasoning-capable model it used to do both."""
+    lm = build_lm(
+        api_base="https://openrouter.ai/api/v1",
+        model=model,
+        api_key="test-key",
+        request_kwargs=(
+            {"reasoning": dict(reasoning)}
+            if written_under == "reasoning"
+            else {"extra_body": {"reasoning": dict(reasoning)}}
+        ),
+        num_retries=0,
+    )
+
+    with dspy.context(lm=lm, adapter=build_adapter("auto")):
+        dspy.Predict(_Action)(variables_info="none")
+    lm("hello")
+
+    step, prompt_call = sent_bodies
+    for body in (step, prompt_call):
+        assert body["reasoning"] == reasoning
+        assert "reasoning_effort" not in body
+    assert "[[ ## reasoning ## ]]" in _system_text(step)
+
+
+@pytest.mark.parametrize(
+    "reasoning", [{"enabled": True}, {"effort": "high"}, {"max_tokens": 2000}]
+)
+def test_reasoning_object_that_keeps_reasoning_on_gets_low_effort_on_a_step(
+    reasoning: dict[str, Any], sent_bodies: list[dict[str, Any]]
+) -> None:
+    """Unchanged from DSPy 3.2.1: for a reasoning-capable model a step asks
+    for low effort next to the object, unless the profile names an effort."""
+    lm = build_lm(
+        api_base="https://openrouter.ai/api/v1",
+        model="openrouter/qwen/qwen3.5-27b",
+        api_key="test-key",
+        request_kwargs={"reasoning": dict(reasoning)},
+        num_retries=0,
+    )
+
+    with dspy.context(lm=lm, adapter=build_adapter("auto")):
+        dspy.Predict(_Action)(variables_info="none")
+
+    (body,) = sent_bodies
+    assert body["reasoning"] == reasoning
+    assert body["reasoning_effort"] == "low"
+    assert "[[ ## reasoning ## ]]" not in _system_text(body)
+
+
 def test_explicit_extra_body_reasoning_wins_over_reasoning_setting(
     sent_bodies: list[dict[str, Any]],
 ) -> None:
@@ -662,11 +725,83 @@ def test_chatgpt_profile_instructions_reach_the_request(
             lm_transport="chatgpt_responses",
             num_retries=0,
         )
-        assert lm("hello") == [{"text": "ok"}]
+        callback, records = _request_log()
+        with dspy.context(callbacks=[callback]):
+            assert lm("hello") == [{"text": "ok"}]
+        # The log lists the profile's instructions, not the default ones.
+        assert _logged_options(records) == [request_kwargs]
 
     with_instructions, without = sent_bodies
     assert with_instructions["instructions"] == "Answer in French."
     assert without["instructions"] == DEFAULT_RESPONSES_INSTRUCTIONS
+    assert set(with_instructions) == set(without) == _CHATGPT_FIELDS
+
+
+def test_chatgpt_profile_instructions_replace_the_system_prompt_of_a_step(
+    sent_bodies: list[dict[str, Any]],
+) -> None:
+    lm = build_lm(
+        api_base=CHATGPT_CODEX_API_BASE,
+        model="chatgpt/gpt-6.2-sol",
+        api_key="test-key",
+        request_kwargs={
+            "reasoning": {"effort": "low"},
+            "instructions": "Answer in French.",
+        },
+        lm_transport="chatgpt_responses",
+        num_retries=0,
+    )
+    callback, records = _request_log()
+
+    with (
+        dspy.context(lm=lm, adapter=build_adapter("chat"), callbacks=[callback]),
+        # The fake provider answers in the format its instructions name, and
+        # these name none.
+        pytest.raises(AdapterParseError),
+    ):
+        dspy.Predict(_Action)(variables_info="none")
+
+    (body,) = sent_bodies
+    assert body["instructions"] == "Answer in French."
+    assert set(body) == _CHATGPT_FIELDS
+    assert _logged_options(records) == [
+        {"reasoning": {"effort": "low"}, "instructions": "Answer in French."}
+    ]
+
+
+def test_request_log_lists_the_tools_of_a_prompt_call_as_sent(
+    sent_bodies: list[dict[str, Any]],
+) -> None:
+    tools = [
+        {
+            "type": "function",
+            "function": {
+                "name": "lookup",
+                "description": "Look a word up.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"word": {"type": "string"}},
+                    "required": ["word"],
+                },
+            },
+        }
+    ]
+    lm = build_lm(
+        api_base="https://openrouter.ai/api/v1",
+        model="openrouter/qwen/qwen3-14b",
+        api_key="test-key",
+        num_retries=0,
+    )
+    callback, records = _request_log()
+
+    with dspy.context(callbacks=[callback]):
+        lm("hello", tools=tools, tool_choice="auto")
+
+    (body,) = sent_bodies
+    (logged,) = _logged_options(records)
+    assert logged["tools"] == tools
+    assert logged["tool_choice"] == body["tool_choice"] == "auto"
+    assert [tool["function"]["name"] for tool in body["tools"]] == ["lookup"]
 
 
 @pytest.mark.usefixtures("no_codex_auth")
@@ -727,7 +862,93 @@ def test_chatgpt_request_log_shows_the_options_of_every_profile(
         for key, value in body.items()
         if key not in {"model", "instructions", "input", "stream", "store"}
     }
-    assert _logged_options(records) == [{**sent, "seed": _SEED}]
+    assert _logged_options(records) == [sent]
+
+
+@pytest.mark.parametrize("call", ["prompt", "auto"])
+@pytest.mark.parametrize("call_limit", [None, 64000])
+def test_request_log_names_one_token_limit_for_a_gpt5_model(
+    call: str, call_limit: int | None, sent_bodies: list[dict[str, Any]]
+) -> None:
+    """DSPy keeps the limit of a `gpt-5` model under `max_completion_tokens`
+    and that of a request under `max_tokens`. The log has it once, as
+    `max_tokens`, with the value that was sent."""
+    lm = build_lm(
+        api_base="https://openrouter.ai/api/v1",
+        model="openrouter/openai/gpt-5.5",
+        api_key="test-key",
+        request_kwargs={"max_tokens": 32000},
+        num_retries=0,
+    )
+    callback, records = _request_log()
+    options = {} if call_limit is None else {"max_tokens": call_limit}
+
+    with dspy.context(lm=lm, adapter=build_adapter("auto"), callbacks=[callback]):
+        if call == "prompt":
+            lm("hello", **options)
+        else:
+            dspy.Predict(_Action)(variables_info="none", config=options)
+
+    (body,) = sent_bodies
+    assert body["max_completion_tokens"] == (call_limit or 32000)
+    assert _logged_options(records) == [{"max_tokens": call_limit or 32000}]
+
+
+@pytest.mark.parametrize("call", ["prompt", "auto"])
+def test_request_log_omits_a_default_the_call_cleared(
+    call: str, sent_bodies: list[dict[str, Any]]
+) -> None:
+    lm = build_lm(
+        api_base="https://openrouter.ai/api/v1",
+        model="openrouter/qwen/qwen3-14b",
+        api_key="test-key",
+        request_kwargs={"temperature": 0.3, "top_p": 0.9},
+        num_retries=0,
+    )
+    callback, records = _request_log()
+
+    with dspy.context(lm=lm, adapter=build_adapter("auto"), callbacks=[callback]):
+        if call == "prompt":
+            lm("hello", temperature=None)
+        else:
+            dspy.Predict(_Action)(variables_info="none", config={"temperature": None})
+
+    (body,) = sent_bodies
+    assert "temperature" not in body
+    assert _logged_options(records) == [{"top_p": 0.9}]
+
+
+@pytest.mark.parametrize("call", ["prompt", "auto"])
+def test_chatgpt_request_log_omits_settings_the_transport_drops(
+    call: str, sent_bodies: list[dict[str, Any]]
+) -> None:
+    """The backend takes no sampling, length or seed setting. A profile that
+    has one is logged with what was sent."""
+    lm = build_lm(
+        api_base=CHATGPT_CODEX_API_BASE,
+        model="chatgpt/gpt-6.2-sol",
+        api_key="test-key",
+        request_kwargs={
+            "reasoning": {"effort": "low"},
+            "top_k": 40,
+            "stop": ["END"],
+            "seed": _SEED,
+            "presence_penalty": 0.5,
+        },
+        lm_transport="chatgpt_responses",
+        num_retries=0,
+    )
+    callback, records = _request_log()
+
+    with dspy.context(lm=lm, adapter=build_adapter("auto"), callbacks=[callback]):
+        if call == "prompt":
+            lm("hello")
+        else:
+            dspy.Predict(_Action)(variables_info="none")
+
+    (body,) = sent_bodies
+    assert set(body) == _CHATGPT_FIELDS
+    assert _logged_options(records) == [{"reasoning": {"effort": "low"}}]
 
 
 class _FailingProvider:
