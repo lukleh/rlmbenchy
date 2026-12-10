@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
+import textwrap
 import warnings
 from pathlib import Path
 from types import SimpleNamespace
@@ -435,6 +438,48 @@ def test_chatgpt_engine_suppresses_known_pydantic_usage_warning(
         lm("hello")
 
     assert [str(item.message) for item in caught] == []
+
+
+def test_failed_chatgpt_call_prints_no_litellm_banner() -> None:
+    """DSPy silences LiteLLM's help banner when its own LiteLLM engine first
+    runs. A process that only uses the ChatGPT transport never runs that
+    engine, so the transport has to load LiteLLM the same way."""
+    script = textwrap.dedent(
+        """
+        import httpx
+
+        import rlmbenchy.rlm.lm as lm_module
+
+
+        def refuse(self, request, **kwargs):
+            body = {"error": {"message": "slow down"}}
+            return httpx.Response(429, json=body, request=request)
+
+
+        httpx.Client.send = refuse
+        lm_module.resolve_chatgpt_auth = lambda **kwargs: None
+        lm = lm_module.build_lm(
+            api_base="https://chatgpt.com/backend-api/codex",
+            model="chatgpt/gpt-5.6-terra",
+            api_key="test-key",
+            lm_transport="chatgpt_responses",
+            num_retries=0,
+        )
+        try:
+            lm("hello")
+        except Exception as error:
+            print(type(error).__name__)
+        """
+    )
+
+    result = subprocess.run(
+        [sys.executable, "-W", "ignore", "-c", script],
+        capture_output=True,
+        check=True,
+        text=True,
+    )
+
+    assert result.stdout.strip() == "LMRateLimitError"
 
 
 def test_chatgpt_engine_maps_context_window_error(

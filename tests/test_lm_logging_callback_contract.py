@@ -18,7 +18,15 @@ from typing import Any
 import dspy
 import pytest
 from dspy.clients.cache import Cache
-from dspy.lm15 import Message, Request, Response, TextPart, ThinkingPart, Usage
+from dspy.lm15 import (
+    Config,
+    Message,
+    Request,
+    Response,
+    TextPart,
+    ThinkingPart,
+    Usage,
+)
 
 from rlmbenchy.logger.otel import domain_events_from_otel_records
 from rlmbenchy.logger.rlm_logger import RLMLogger
@@ -35,10 +43,18 @@ class _FakeLM:
 
 
 def _lm_inputs(text: str, options: dict[str, Any] | None = None) -> dict[str, Any]:
-    """The inputs DSPy passes to `on_lm_start` for an adapter-driven call."""
+    """The inputs DSPy passes to `on_lm_start` for an adapter-driven call.
+
+    An adapter carries the generation options of a call in the request and
+    leaves `options` empty.
+    """
     return {
-        "prompt": Request(model="openai/fake", messages=(Message.user(text),)),
-        "options": dict(options or {}),
+        "prompt": Request(
+            model="openai/fake",
+            messages=(Message.user(text),),
+            config=Config(**(options or {})),
+        ),
+        "options": {},
         "cache": None,
         "rollout_id": None,
     }
@@ -356,10 +372,10 @@ def test_callback_logs_provider_body_of_real_dspy_response(tmp_path) -> None:
     assert response["stats"]["cost_usd"] == round(0.00042, 8)
 
 
-def _priced_engine() -> _ScriptedEngine:
+def _priced_engine(text: str = "4") -> _ScriptedEngine:
     """An engine whose provider body reports the cost of the completion."""
     return _ScriptedEngine(
-        (TextPart(text="4"),),
+        (TextPart(text=text),),
         provider_data={
             "choices": [
                 {
@@ -414,6 +430,27 @@ def test_callback_logs_generation_options_of_adapter_call(tmp_path) -> None:
     assert request_kwargs["seed"] == 7
 
 
+def test_callback_logs_call_options_over_lm_defaults(tmp_path) -> None:
+    """The options of a prompt call replace the LM's defaults in the request,
+    and so in the log."""
+    logger, events = _capture_events(tmp_path)
+    callback = LMLoggingCallback(logger=logger)
+    lm = dspy.LM(
+        "openai/fake",
+        engine=_ScriptedEngine((TextPart(text="4"),)),
+        cache=False,
+        temperature=0.3,
+        max_tokens=100,
+        callbacks=[callback],
+    )
+
+    lm("solve: 2+2", temperature=0.9)
+
+    request_kwargs = _find(events, "llm.request")["data"]["request_kwargs"]
+    assert request_kwargs["temperature"] == 0.9
+    assert request_kwargs["max_tokens"] == 100
+
+
 def test_callback_logs_request_passed_by_keyword(tmp_path) -> None:
     logger, events = _capture_events(tmp_path)
     callback = LMLoggingCallback(logger=logger)
@@ -443,15 +480,17 @@ def test_callback_pairs_overlapping_calls_with_their_own_history_entries(
     callback.on_lm_start("call_a", fake_lm, _lm_inputs("a"))
     callback.on_lm_start("call_b", fake_lm, _lm_inputs("b"))
 
+    # Both calls get the same answer: only the object DSPy returned tells
+    # which entry belongs to which call.
     outputs = {}
     for name, tokens in (("a", 11), ("b", 22)):
-        outputs[name] = [f"answer-{name}"]
+        outputs[name] = ["answer"]
         fake_lm.history.append(
             {
                 "response": {
                     "choices": [
                         {
-                            "message": {"content": f"answer-{name}"},
+                            "message": {"content": "answer"},
                             "finish_reason": "stop",
                         }
                     ]
@@ -470,7 +509,7 @@ def test_callback_pairs_overlapping_calls_with_their_own_history_entries(
         )
         for event in _find_all(events, "llm.response")
     }
-    assert logged == {"call_a": ("answer-a", 11), "call_b": ("answer-b", 22)}
+    assert logged == {"call_a": ("answer", 11), "call_b": ("answer", 22)}
 
 
 def test_callback_finds_history_entry_when_history_is_full(tmp_path) -> None:
@@ -505,7 +544,8 @@ def test_callback_logs_request_call_without_history(tmp_path) -> None:
     assert response["stats"]["cost_usd"] == 0.5
 
 
-def test_callback_logs_empty_text_for_empty_model_output(tmp_path) -> None:
+@pytest.mark.parametrize("call", ["request", "prompt"])
+def test_callback_logs_empty_text_for_empty_model_output(tmp_path, call: str) -> None:
     """A model that spends its whole budget on hidden reasoning returns no
     text; the log must say so rather than describe the response object."""
     logger, events = _capture_events(tmp_path)
@@ -513,7 +553,10 @@ def test_callback_logs_empty_text_for_empty_model_output(tmp_path) -> None:
     engine = _ScriptedEngine((ThinkingPart(text="Still thinking."),))
     lm = dspy.LM("openai/fake", engine=engine, cache=False, callbacks=[callback])
 
-    lm(Request(model="openai/fake", messages=(Message.user("solve: 2+2"),)))
+    if call == "request":
+        lm(Request(model="openai/fake", messages=(Message.user("solve: 2+2"),)))
+    else:
+        lm("solve: 2+2")
 
     response = _find(events, "llm.response")
     assert response["data"]["response_text"] == ""
@@ -537,18 +580,21 @@ def test_callback_sums_usage_and_cost_of_every_candidate(tmp_path) -> None:
     assert stats["cost_usd"] == 1.5
 
 
-def test_callback_logs_no_usage_or_cost_for_cache_hit(
-    tmp_path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A call DSPy answers from its cache spends nothing."""
-    logger, events = _capture_events(tmp_path)
-    callback = LMLoggingCallback(logger=logger)
-    # A memory-only cache for this test; DSPy's default one lives on disk.
+@pytest.fixture
+def memory_cache(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A memory-only DSPy cache for one test; the default one lives on disk."""
     monkeypatch.setitem(
         vars(dspy),
         "cache",
         Cache(enable_disk_cache=False, enable_memory_cache=True, disk_cache_dir=None),
     )
+
+
+@pytest.mark.usefixtures("memory_cache")
+def test_callback_logs_no_usage_or_cost_for_cache_hit(tmp_path) -> None:
+    """A call DSPy answers from its cache spends nothing."""
+    logger, events = _capture_events(tmp_path)
+    callback = LMLoggingCallback(logger=logger)
     engine = _priced_engine()
     lm = dspy.LM("openai/fake", engine=engine, cache=True, callbacks=[callback])
 
@@ -563,3 +609,31 @@ def test_callback_logs_no_usage_or_cost_for_cache_hit(
     assert second["stats"]["generated_tokens"] is None
     assert "cost_usd" not in second["stats"]
     assert "usage" not in second["summary"]
+
+
+@pytest.mark.usefixtures("memory_cache")
+def test_callback_logs_no_usage_or_cost_for_cached_adapter_call(tmp_path) -> None:
+    """An adapter call is found in the history by the response DSPy returns
+    for it. A cache hit shows whether it was found: only the entry says that
+    the call spent nothing."""
+    logger, events = _capture_events(tmp_path)
+    callback = LMLoggingCallback(logger=logger)
+    engine = _priced_engine("[[ ## answer ## ]]\n4\n\n[[ ## completed ## ]]")
+    lm = dspy.LM("openai/fake", engine=engine, cache=True)
+
+    with dspy.context(
+        lm=lm,
+        adapter=dspy.ChatAdapter(use_json_adapter_fallback=False),
+        callbacks=[callback],
+    ):
+        answers = [
+            dspy.Predict(_Answer)(question="solve: 2+2").answer for _ in range(2)
+        ]
+
+    assert answers == ["4", "4"]
+    assert engine.calls == 1
+    first, second = _find_all(events, "llm.response")
+    assert first["stats"]["prompt_tokens"] == 13
+    assert first["stats"]["cost_usd"] == 0.5
+    assert second["stats"]["prompt_tokens"] is None
+    assert "cost_usd" not in second["stats"]

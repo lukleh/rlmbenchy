@@ -17,6 +17,7 @@ from tests.lm_profile_checks import (
     PROFILE_PARAMS,
     PROFILE_PATHS,
     assert_profile_parses,
+    run_live_profile_json_smoke,
     run_live_profile_smoke,
 )
 
@@ -86,6 +87,21 @@ def test_live_bundled_lm_profile_answers(
     profile = load_lm_profile(profile_path)
 
     run_live_profile_smoke(
+        profile,
+        profile_name=profile_path.name,
+        pytest_config=request.config,
+    )
+
+
+@pytest.mark.live_llm
+@pytest.mark.parametrize("profile_path", PROFILE_PARAMS)
+def test_live_bundled_lm_profile_answers_in_json_mode(
+    profile_path: Path,
+    request: pytest.FixtureRequest,
+) -> None:
+    profile = load_lm_profile(profile_path)
+
+    run_live_profile_json_smoke(
         profile,
         profile_name=profile_path.name,
         pytest_config=request.config,

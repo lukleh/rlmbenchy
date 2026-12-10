@@ -134,6 +134,43 @@ def test_extract_usage_is_empty_for_cache_hit() -> None:
     }
 
 
+def test_extract_usage_fills_withheld_counts_from_provider_body() -> None:
+    """DSPy's record of a call lacks a count the provider's numbers
+    contradict. The provider's own body still has it."""
+    response = _canonical_response(
+        {"usage": {"prompt_tokens": 24, "completion_tokens": 94, "total_tokens": 118}}
+    )
+    withheld = {"usage": {"prompt_tokens": 24, "total_tokens": 118}}
+
+    assert extract_usage(response, withheld) == {
+        "prompt_tokens": 24,
+        "generated_tokens": 94,
+        "total_tokens": 118,
+    }
+
+
+def test_extract_usage_keeps_dspy_counts_over_provider_body() -> None:
+    response = _canonical_response(
+        {"usage": {"prompt_tokens": 1, "completion_tokens": 2, "total_tokens": 3}}
+    )
+
+    assert extract_usage(response, _history_entry_with_usage()) == extract_usage(
+        None, _history_entry_with_usage()
+    )
+
+
+def test_extract_usage_of_cache_hit_ignores_provider_body() -> None:
+    response = _canonical_response(
+        {"usage": {"prompt_tokens": 24, "completion_tokens": 94, "total_tokens": 118}}
+    )
+
+    assert extract_usage(response, {"usage": {}}) == {
+        "prompt_tokens": None,
+        "generated_tokens": None,
+        "total_tokens": None,
+    }
+
+
 def test_extract_usage_returns_empty_when_nothing_present() -> None:
     assert extract_usage(None, None) == {
         "prompt_tokens": None,
@@ -215,6 +252,14 @@ def test_extract_preview_falls_back_to_dspy_outputs() -> None:
     assert preview == "fallback content"
 
 
+def test_extract_preview_is_empty_for_output_without_text() -> None:
+    """A prompt call that only produced hidden reasoning returns its output as
+    a dict with no text. The preview is that empty text."""
+    outputs = [{"text": None, "reasoning_content": "Still thinking."}]
+
+    assert extract_preview(None, outputs) == ""
+
+
 def test_extract_preview_empty_when_nothing_available() -> None:
     assert extract_preview(None) == ""
 
@@ -249,12 +294,121 @@ def test_extract_reasoning_none_for_none_response() -> None:
             id="xml",
         ),
         pytest.param('{"reasoning": "Add them.", "code": "print(4)"}', id="json"),
+        pytest.param(
+            "<think>\nHm.\n</think>\n<reasoning>\nAdd them.\n</reasoning>\n"
+            "<code>\nprint(4)\n</code>",
+            id="xml-after-think-block",
+        ),
+        pytest.param(
+            "```xml\n<reasoning>\nAdd them.\n</reasoning>\n<code>\nprint(4)\n"
+            "</code>\n```",
+            id="xml-fenced",
+        ),
+        pytest.param(
+            "<reasoning>Add them.</reasoning><code>print(4)</code>", id="xml-one-line"
+        ),
+        pytest.param("<reasoning>\nAdd them.", id="xml-cut-off"),
+        pytest.param(
+            "<code>\nsizes = {1: 2}\n</code>\n<reasoning>\nAdd them.\n</reasoning>",
+            id="xml-after-code-with-braces",
+        ),
+        pytest.param(
+            "<code>print(4)</code><reasoning>Add them.</reasoning>",
+            id="xml-one-line-after-code",
+        ),
+        pytest.param(
+            '```json\n{"reasoning": "Add them.", "code": "print(4)"}\n```',
+            id="json-fenced",
+        ),
+        pytest.param(
+            'Here it is:\n{"reasoning": "Add them.", "code": "print(4)"}\nDone.',
+            id="json-in-prose",
+        ),
+        pytest.param(
+            '{"reasoning": "Add them.", "code": "p = \'<reasoning>no</reasoning>\'"}',
+            id="json-with-tags-in-code",
+        ),
     ],
 )
 def test_extract_reasoning_reads_output_field_of_every_adapter(content: str) -> None:
     response = {"choices": [{"message": {"role": "assistant", "content": content}}]}
 
     assert extract_reasoning(response) == "Add them."
+
+
+def test_extract_reasoning_keeps_closing_tag_the_field_mentions() -> None:
+    content = (
+        "<reasoning>\nI will wrap notes in <reasoning>...</reasoning> tags.\n"
+        "Then finish.\n</reasoning>\n<code>\nprint(4)\n</code>"
+    )
+    response = {"choices": [{"message": {"role": "assistant", "content": content}}]}
+
+    assert extract_reasoning(response) == (
+        "I will wrap notes in <reasoning>...</reasoning> tags.\nThen finish."
+    )
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        pytest.param(
+            "<code>\nprompt = '<reasoning>think step by step</reasoning>' + doc\n"
+            "print(llm_query(prompt))\n</code>",
+            id="xml",
+        ),
+        pytest.param(
+            '<code>\nnote = """\n<reasoning>\nthink step by step\n</reasoning>\n"""\n'
+            "</code>",
+            id="xml-tag-opening-a-line",
+        ),
+        pytest.param(
+            '{"code": "prompt = \'<reasoning>think step by step</reasoning>\' + doc"}',
+            id="json",
+        ),
+        pytest.param(
+            "[[ ## code ## ]]\nprint('[[ ## reasoning ## ]] think step by step')\n\n"
+            "[[ ## completed ## ]]",
+            id="chat",
+        ),
+        pytest.param(
+            "The <reasoning>think step by step</reasoning> tag is for notes.",
+            id="plain-text",
+        ),
+    ],
+)
+def test_extract_reasoning_ignores_field_names_inside_the_answer(content: str) -> None:
+    """A model that reasons natively is asked for no `reasoning` field. Tags
+    or markers of that name inside its code are data, and the reasoning of the
+    step is the provider's."""
+    message = {
+        "role": "assistant",
+        "content": content,
+        "reasoning_content": "Inspect the doc first.",
+    }
+
+    assert extract_reasoning({"choices": [{"message": message}]}) == (
+        "Inspect the doc first."
+    )
+
+
+@pytest.mark.parametrize("text", ["{[1]: 2}", "[" * 5000, "(" * 5000])
+def test_extract_reasoning_takes_any_field_text(text: str) -> None:
+    """The text of a field is tried as a Python literal. Text that fails in
+    an unusual way is still just text."""
+    content = f"[[ ## reasoning ## ]]\n{text}\n\n[[ ## code ## ]]\nprint(4)"
+    response = {"choices": [{"message": {"role": "assistant", "content": content}}]}
+
+    assert extract_reasoning(response) == text
+
+
+@pytest.mark.parametrize(
+    "text", ['{"reasoning": ' * 100_000, '{"reasoning": ' + "[" * 100_000]
+)
+def test_extract_reasoning_survives_deeply_nested_json(text: str) -> None:
+    """Python's JSON parser gives up on such an answer with a RecursionError."""
+    response = {"choices": [{"message": {"role": "assistant", "content": text}}]}
+
+    assert extract_reasoning(response) is None
 
 
 def test_extract_reasoning_prefers_output_field_over_provider_channel() -> None:
@@ -378,8 +532,116 @@ def test_request_options_renders_generation_options_of_request() -> None:
         "temperature": 0.9,
         "stop": ("END",),
         "response_format": {"type": "json_object"},
-        "reasoning": {"effort": "low"},
+        "reasoning_effort": "low",
         "extra_body": {"reasoning": {"enabled": True}},
+    }
+
+
+@pytest.mark.parametrize(
+    ("reasoning", "model_type", "sent"),
+    [
+        (Reasoning(effort="high"), "chat", {"reasoning_effort": "high"}),
+        # A chat request has no field for the summary.
+        (
+            Reasoning(effort="low", summary="auto"),
+            "chat",
+            {"reasoning_effort": "low"},
+        ),
+        (Reasoning(effort="off"), "chat", {"reasoning_effort": "none"}),
+        (Reasoning(effort="high"), "responses", {"reasoning": {"effort": "high"}}),
+        (
+            Reasoning(effort="low", summary="detailed"),
+            "responses",
+            {"reasoning": {"effort": "low", "summary": "detailed"}},
+        ),
+        (Reasoning(effort="off"), "responses", {"reasoning": {"effort": "none"}}),
+    ],
+)
+def test_request_options_spell_reasoning_as_the_request_sends_it(
+    reasoning: Reasoning, model_type: str, sent: dict[str, Any]
+) -> None:
+    request = Request(
+        model="openai/fake",
+        messages=(Message.user("hello"),),
+        config=Config(reasoning=reasoning),
+    )
+
+    assert request_options(request, model_type) == sent
+
+
+_ANSWER_SCHEMA = {
+    "type": "object",
+    "properties": {"answer": {"type": "string"}},
+    "required": ["answer"],
+    "additionalProperties": False,
+}
+
+
+@pytest.mark.parametrize(
+    ("model_type", "sent"),
+    [
+        (
+            "chat",
+            {
+                "response_format": {
+                    "type": "json_schema",
+                    "json_schema": {
+                        "name": "Answer",
+                        "schema": _ANSWER_SCHEMA,
+                        "strict": True,
+                    },
+                }
+            },
+        ),
+        (
+            "responses",
+            {
+                "text": {
+                    "format": {
+                        "type": "json_schema",
+                        "name": "Answer",
+                        "schema": _ANSWER_SCHEMA,
+                        "strict": True,
+                    }
+                }
+            },
+        ),
+    ],
+)
+def test_request_options_spell_response_format_as_the_request_sends_it(
+    model_type: str, sent: dict[str, Any]
+) -> None:
+    request = Request(
+        model="openai/fake",
+        messages=(Message.user("hello"),),
+        config=Config(
+            response_format={
+                "type": "json_schema",
+                "name": "Answer",
+                "schema": _ANSWER_SCHEMA,
+                "strict": True,
+            }
+        ),
+    )
+
+    assert request_options(request, model_type) == sent
+
+
+def test_request_options_keep_options_dspy_cannot_spell() -> None:
+    """DSPy spells out chat, text, and Responses requests. For an LM of any
+    other model type the log keeps the options as DSPy holds them."""
+    request = Request(
+        model="openai/fake",
+        messages=(Message.user("hello"),),
+        config=Config(
+            reasoning=Reasoning(effort="low"),
+            response_format={"type": "json_object"},
+        ),
+    )
+
+    assert request_options(request, "embedding") == {
+        "reasoning": {"effort": "low"},
+        "response_format": {"type": "json_object"},
     }
 
 

@@ -17,6 +17,7 @@ import json
 import re
 from typing import Any
 
+from dspy.clients.lm15_boundary import request_kwargs as request_to_sdk_kwargs
 from dspy.lm15 import Request, Response, TextPart, ThinkingPart
 
 from rlmbenchy.chatgpt_auth import (
@@ -24,7 +25,10 @@ from rlmbenchy.chatgpt_auth import (
     extract_text_from_responses_payload,
 )
 
-_DSPY_OUTPUT_FIELD_RE = re.compile(r"\[\[\s*##\s*([A-Za-z0-9_]+)\s*##\s*\]\]")
+# As in DSPy's chat adapter, a field marker opens its line.
+_DSPY_OUTPUT_FIELD_RE = re.compile(
+    r"^[ \t]*\[\[\s*##\s*([A-Za-z0-9_]+)\s*##\s*\]\]", re.MULTILINE
+)
 
 # ---------------------------------------------------------------------------
 # Low-level serialisation
@@ -285,22 +289,70 @@ def extract_lm_reasoning_text(response: Any) -> str | None:
     return None
 
 
-def _xml_or_json_output_field_text(raw: str, field_name: str) -> str | None:
-    """Read an output field the XML or JSON adapter asked the model to write."""
+_XML_OPENING_TAG_RE = re.compile(r"<([A-Za-z_][A-Za-z0-9_]*)\s*>")
+# What follows the closing tag of a field: another field, a closing code fence,
+# or the end of the answer.
+_XML_FIELD_END_RE = re.compile(r"\s*(?:<[A-Za-z_]|```|\Z)")
 
-    xml_match = re.search(
-        rf"<{re.escape(field_name)}>(.*?)</{re.escape(field_name)}>", raw, re.DOTALL
-    )
-    if xml_match:
-        return xml_match.group(1).strip() or None
+
+def _json_field_text(text: str, start: int, field_name: str) -> str | None:
+    """A string field of the JSON object that begins at ``start``."""
+
     try:
-        parsed = json.loads(raw)
-    except ValueError:
+        parsed, _ = json.JSONDecoder().raw_decode(text, start)
+    except (ValueError, RecursionError):
         return None
     value = parsed.get(field_name) if isinstance(parsed, dict) else None
     if isinstance(value, str):
         return value.strip() or None
     return None
+
+
+def _xml_field_value(text: str, start: int, name: str) -> tuple[str, int]:
+    """The value of the field whose opening tag ends at ``start``, and the
+    position after its closing tag.
+
+    As in DSPy's XML adapter, a closing tag ends the field only where another
+    field or the end of the answer follows. One followed by more text belongs
+    to the value.
+    """
+
+    closing_tag = re.compile(rf"</{re.escape(name)}\s*>")
+    for closing in closing_tag.finditer(text, start):
+        if _XML_FIELD_END_RE.match(text, closing.end()):
+            return text[start : closing.start()], closing.end()
+    return text[start:], len(text)
+
+
+def _xml_or_json_output_field_text(raw: str, field_name: str) -> str | None:
+    """Read an output field the XML or JSON adapter asked the model to write.
+
+    Only a field of the answer itself counts. The same tag or key inside
+    another field, such as the code of a step, is the model's data, and so is
+    a tag in the middle of a sentence.
+    """
+
+    # Everything before `pos` is read: fields that are not the one asked for,
+    # and angle brackets that open no field.
+    pos = 0
+    brace = raw.find("{")
+    while True:
+        angle = raw.find("<", pos)
+        if 0 <= brace < pos:
+            brace = raw.find("{", pos)
+        if brace >= 0 and (angle < 0 or brace < angle):
+            return _json_field_text(raw, brace, field_name)
+        if angle < 0:
+            return None
+        opening = _XML_OPENING_TAG_RE.match(raw, angle)
+        line_start = max(raw.rfind("\n", pos, angle) + 1, pos)
+        if opening is None or raw[line_start:angle].strip():
+            pos = angle + 1
+            continue
+        value, end = _xml_field_value(raw, opening.end(), opening.group(1))
+        if opening.group(1) == field_name:
+            return value.strip() or None
+        pos = end
 
 
 def extract_dspy_output_field_text(text: Any, field_name: str) -> str | None:
@@ -324,7 +376,8 @@ def extract_dspy_output_field_text(text: Any, field_name: str) -> str | None:
             return None
         try:
             parsed = ast.literal_eval(value)
-        except (SyntaxError, ValueError):
+        except Exception:
+            # Any text can follow the marker; most of it is no Python literal.
             parsed = None
         if isinstance(parsed, str):
             value = parsed.strip()
@@ -427,6 +480,25 @@ def _has_token_usage(usage: dict[str, int | None]) -> bool:
     return usage["prompt_tokens"] is not None or usage["generated_tokens"] is not None
 
 
+def _with_provider_counts(
+    usage: dict[str, int | None], response: Response
+) -> dict[str, int | None]:
+    """Fill the counts DSPy withheld with the provider's own.
+
+    DSPy drops a count the provider's numbers contradict: the output count
+    when its reasoning part is larger, the input count when its cached part is
+    larger, both when the total is not their sum. Providers do send such
+    numbers, and the count they bill is the one they sent.
+    """
+    provider_data = response.provider_data
+    if not isinstance(provider_data, dict):
+        return usage
+    reported = extract_lm_token_usage({"usage": provider_data.get("usage")})
+    return {
+        key: reported[key] if value is None else value for key, value in usage.items()
+    }
+
+
 def extract_usage(
     response: Any,
     history_entry: dict[str, Any] | None,
@@ -441,7 +513,10 @@ def extract_usage(
     if isinstance(history_entry, dict):
         usage_dict = history_entry.get("usage")
         if isinstance(usage_dict, dict):
-            return extract_lm_token_usage({"usage": usage_dict})
+            usage = extract_lm_token_usage({"usage": usage_dict})
+            if usage_dict and isinstance(response, Response):
+                return _with_provider_counts(usage, response)
+            return usage
     if response is not None:
         usage = extract_lm_token_usage(response)
         if _has_token_usage(usage):
@@ -696,7 +771,46 @@ def _without_empty_values(items: list[tuple[str, Any]]) -> dict[str, Any]:
     return {key: value for key, value in items if value is not None and value != ()}
 
 
-def request_options(request: Request) -> dict[str, Any]:
+def _plain(value: Any) -> Any:
+    """A request option as plain data; DSPy holds some of them as dataclasses."""
+
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        return dataclasses.asdict(value, dict_factory=_without_empty_values)
+    return value
+
+
+# Options whose shape in a request differs from the way DSPy holds them, and
+# the request fields that carry them.
+_RESHAPED_OPTIONS = ("reasoning", "response_format")
+_RESHAPED_REQUEST_FIELDS = ("reasoning", "reasoning_effort", "response_format", "text")
+
+
+def _reshaped_options_as_sent(request: Request, model_type: str) -> dict[str, Any]:
+    """A request's reasoning setting and response format, spelled as sent.
+
+    DSPy holds one reasoning dial. A chat request carries it as
+    ``reasoning_effort``, a Responses request as a ``reasoning`` object. A
+    response format is nested differently in each of the two as well.
+    """
+
+    config = request.config
+    held = {
+        name: _plain(value)
+        for name in _RESHAPED_OPTIONS
+        if (value := getattr(config, name)) is not None
+    }
+    if not held:
+        return {}
+    try:
+        sent = request_to_sdk_kwargs(request, model_type)
+    except Exception:
+        # DSPy spells out chat, text, and Responses requests only. For an LM
+        # of another model type the log keeps the options as DSPy holds them.
+        return held
+    return {key: sent[key] for key in _RESHAPED_REQUEST_FIELDS if key in sent}
+
+
+def request_options(request: Request, model_type: str = "chat") -> dict[str, Any]:
     """Generation options a canonical DSPy request carries.
 
     An adapter folds every per-call option into the request, so this is where
@@ -708,12 +822,13 @@ def request_options(request: Request) -> dict[str, Any]:
     options: dict[str, Any] = {}
     for field in dataclasses.fields(config):
         value = getattr(config, field.name)
-        if field.name == "extensions" or value is None or value == ():
+        if field.name == "extensions" or field.name in _RESHAPED_OPTIONS:
             continue
-        if dataclasses.is_dataclass(value) and not isinstance(value, type):
-            value = dataclasses.asdict(value, dict_factory=_without_empty_values)
-        options[field.name] = value
+        if value is None or value == ():
+            continue
+        options[field.name] = _plain(value)
     options.update(config.extensions or {})
+    options.update(_reshaped_options_as_sent(request, model_type))
     return options
 
 
@@ -770,11 +885,7 @@ def history_entry_for_logged_call(lm: Any, outputs: Any) -> dict[str, Any] | Non
     for entry in reversed(entries):
         if not isinstance(entry, dict):
             continue
-        response = entry.get("response")
-        if isinstance(response, tuple) and response:
-            # DSPy returns the first candidate of an `n > 1` request call.
-            response = response[0]
-        if response is outputs or entry.get("outputs") is outputs:
+        if entry.get("response") is outputs or entry.get("outputs") is outputs:
             return entry
     return None
 
@@ -792,6 +903,9 @@ def lm_outputs_preview(outputs: Any) -> str:
                 value = first.get(key)
                 if isinstance(value, str) and value:
                     return value
+            if "text" in first:
+                # An answer without text, next to its reasoning or tool calls.
+                return ""
         if first is not None:
             return str(first)
     if outputs is None:

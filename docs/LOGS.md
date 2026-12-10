@@ -266,10 +266,15 @@ Three producers, each at its natural boundary:
   layer from child events. Never duplicated into terminal events.
 - Lineage is explicit on every relevant event through `rlmbenchy.*` attributes.
 - `llm.request` records the generation options the call was sent with: the
-  LM's defaults, overridden by the options of that call.
-- Token usage and cost on `llm.response` are those of the call itself. Every
-  candidate of an `n > 1` call is counted, and a call answered from DSPy's
-  cache has no usage and no cost.
+  LM's defaults, overridden by the options of that call. They appear under
+  the names and in the shapes the provider got them: `reasoning_effort` or a
+  `reasoning` object, a nested `response_format`, extra body fields at the
+  top level. Two exceptions: a token limit is always `max_tokens`, and the
+  ChatGPT transport lists the run `seed`, which never reaches that provider.
+  Credentials are redacted.
+- Token usage and cost on `llm.response` are those of the call itself, as
+  the provider reported them. Every candidate of an `n > 1` call is counted,
+  and a call answered from DSPy's cache has no usage and no cost.
 - Raw OTel records remain accessible; viewers project them but never hide them.
 
 ## Projection Layer

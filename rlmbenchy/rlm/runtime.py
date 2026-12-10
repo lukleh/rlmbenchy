@@ -99,6 +99,16 @@ def build_adapter(mode: str | None) -> dspy.Adapter:
     return dspy.JSONAdapter()
 
 
+def _request_as_sent(lm: Any, request: Request) -> Request:
+    """The request after the changes the LM's own engine makes to it.
+
+    The ChatGPT transport sends fewer options than DSPy puts in a request.
+    """
+
+    as_sent = getattr(getattr(lm, "engine", None), "request_as_sent", None)
+    return as_sent(request) if callable(as_sent) else request
+
+
 class LMLoggingCallback(BaseCallback):
     """DSPy callback that emits call-level telemetry events.
 
@@ -197,7 +207,16 @@ class LMLoggingCallback(BaseCallback):
         }
         if isinstance(raw_prompt, Request):
             # An adapter call carries its generation options in the request.
-            merged_kwargs.update(_request_options(raw_prompt))
+            merged_kwargs.update(
+                _request_options(
+                    _request_as_sent(instance, raw_prompt),
+                    str(getattr(instance, "model_type", None) or "chat"),
+                )
+            )
+        extra_body = merged_kwargs.pop("extra_body", None)
+        if isinstance(extra_body, dict):
+            # The client library sends these as fields of the request body.
+            merged_kwargs.update(extra_body)
         safe_kwargs = _redact_sensitive(merged_kwargs)
         prompt_chars = _event_prompt_chars(
             {"prompt": prompt, "messages": payload_messages}

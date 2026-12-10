@@ -73,18 +73,21 @@ class ChatGPTResponsesEngine:
     def __repr__(self) -> str:
         return f"{type(self).__name__}(api_base={self.api_base!r})"
 
-    def _arguments(self, request: Request) -> dict[str, Any]:
+    def request_as_sent(self, request: Request) -> Request:
+        """The request with only the generation options this transport sends.
+
+        The backend rejects sampling and length controls, so only the
+        reasoning dial and the accepted provider options are kept. The
+        request log reads its options from here.
+        """
         config = request.config
         extensions = dict(config.extensions or {})
-        instructions = str(extensions.get("instructions") or "").strip()
         reasoning = config.reasoning
         if reasoning is not None:
             # DSPy asks for a reasoning summary on every reasoning request.
             # This transport sends one only when the profile names it.
             reasoning = replace(reasoning, summary=self.reasoning_summary)
-        # The backend rejects sampling and length controls, so only the
-        # reasoning dial and the accepted provider options are forwarded.
-        wire_request = replace(
+        return replace(
             request,
             config=Config(
                 reasoning=reasoning,
@@ -95,7 +98,12 @@ class ChatGPTResponsesEngine:
                 },
             ),
         )
-        data = request_to_sdk_kwargs(wire_request, "responses")
+
+    def _arguments(self, request: Request) -> dict[str, Any]:
+        config = request.config
+        extensions = dict(config.extensions or {})
+        instructions = str(extensions.get("instructions") or "").strip()
+        data = request_to_sdk_kwargs(self.request_as_sent(request), "responses")
         data["instructions"] = (
             instructions
             or str(data.get("instructions") or "").strip()
@@ -186,6 +194,11 @@ def _send_reasoning_object_as_written(kwargs: dict[str, Any]) -> None:
     ``extra_body``, the object reaches the request body as the profile wrote
     it, and DSPy handles a signature's reasoning field as it does for a
     profile without the setting.
+
+    This covers the settings an LM is built with, on LiteLLM's
+    OpenAI-compatible routes. A ``reasoning`` passed to one call is still
+    DSPy's effort dial, and an ``extra_body`` passed to one call replaces
+    the one built here.
     """
 
     reasoning = kwargs.get("reasoning")
@@ -278,4 +291,9 @@ def build_lm(
     # request options they carry.
     kwargs.setdefault("engine", "litellm")
     _send_reasoning_object_as_written(kwargs)
+    if kwargs.get("max_tokens") is None and "max_completion_tokens" in kwargs:
+        # DSPy has one token limit, `max_tokens`, and sends it under the name
+        # each route takes. For an OpenAI reasoning model it crashes on the
+        # other spelling.
+        kwargs["max_tokens"] = kwargs.pop("max_completion_tokens")
     return dspy.LM(model_name, model_type=model_type, **kwargs)

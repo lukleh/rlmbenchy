@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import dspy
 import pytest
-from dspy.lm15 import Message, Request, Response, Usage
+from dspy.lm15 import Message, Request, Response, TextPart, ThinkingPart, Usage
 from dspy.predict.rlm import RLM as OfficialRLM
 from dspy.primitives.code_interpreter import CodeInterpreterError, FinalOutput
 from dspy.primitives.repl_types import REPLHistory
@@ -412,6 +412,32 @@ def test_llm_query_uses_public_lm_call_path_and_preserves_callbacks(
     assert [start["prompt"] for start in callback.starts] == ["hello"]
     assert [start["options"] for start in callback.starts] == [{}]
     assert callback.ends == [["analysis:hello"]]
+
+
+@pytest.mark.parametrize(
+    "parts", [(TextPart(text=""),), (ThinkingPart(text="Still thinking."),)]
+)
+def test_llm_query_returns_empty_text_for_reply_without_content(
+    monkeypatch: pytest.MonkeyPatch, parts: tuple[TextPart | ThinkingPart, ...]
+) -> None:
+    """A sub model can spend its whole reply on hidden reasoning. The REPL
+    then gets an empty string, not the name of a missing value."""
+
+    class _NoTextEngine:
+        def complete(self, request: Request) -> Response:
+            return Response(
+                id=None,
+                model=request.model,
+                message=Message(role="assistant", parts=parts),
+                finish_reason="length",
+                usage=Usage(input_tokens=30, output_tokens=10),
+            )
+
+    lm = dspy.LM("openai/fake-model", engine=_NoTextEngine(), cache=False)
+    monkeypatch.setattr(dspy.settings, "lm", lm, raising=False)
+    rlm = RLM(_Signature, interpreter=_DummyInterpreter(running=False))  # type: ignore[arg-type]
+
+    assert rlm._llm_query_tool("hello") == ""
 
 
 def test_llm_query_respects_custom_lm_call_override(
@@ -1062,7 +1088,21 @@ class _ScriptedEngine:
         )
 
 
-@pytest.mark.parametrize("adapter_mode", ["auto", "chat"])
+def _step_completion(adapter_mode: str, reasoning: str, code: str) -> str:
+    """One model answer for an RLM step, in the format the adapter asks for."""
+    fenced = f"```python\n{code}\n```"
+    if adapter_mode == "json":
+        return json.dumps({"reasoning": reasoning, "code": fenced})
+    if adapter_mode == "xml":
+        return f"<reasoning>\n{reasoning}\n</reasoning>\n\n<code>\n{fenced}\n</code>"
+    return (
+        f"[[ ## reasoning ## ]]\n{reasoning}\n\n"
+        f"[[ ## code ## ]]\n{fenced}\n\n"
+        "[[ ## completed ## ]]"
+    )
+
+
+@pytest.mark.parametrize("adapter_mode", ["auto", "chat", "json", "xml"])
 def test_run_task_drives_real_dspy_lm_adapter_and_repl(
     tmp_path, adapter_mode: str
 ) -> None:
@@ -1070,16 +1110,10 @@ def test_run_task_drives_real_dspy_lm_adapter_and_repl(
     call path with callbacks, the REPL worker, and the telemetry log."""
     engine = _ScriptedEngine(
         [
-            (
-                "[[ ## reasoning ## ]]\nInspect the task first.\n\n"
-                "[[ ## code ## ]]\n```python\nprint(len(task))\n```\n\n"
-                "[[ ## completed ## ]]"
+            _step_completion(
+                adapter_mode, "Inspect the task first.", "print(len(task))"
             ),
-            (
-                "[[ ## reasoning ## ]]\nNow answer.\n\n"
-                "[[ ## code ## ]]\n```python\nSUBMIT(answer='four')\n```\n\n"
-                "[[ ## completed ## ]]"
-            ),
+            _step_completion(adapter_mode, "Now answer.", "SUBMIT(answer='four')"),
         ]
     )
     events: list[dict[str, object]] = []
@@ -1122,6 +1156,79 @@ def test_run_task_drives_real_dspy_lm_adapter_and_repl(
     assert responses[0]["stats"]["generated_tokens"] == 10
     assert responses[1]["data"]["finish_reason"] == "stop"
     assert "SUBMIT(answer='four')" in responses[1]["data"]["response_text"]
+    # The log carries each step's reasoning whatever format the model wrote.
+    assert [response["data"]["reasoning_text"] for response in responses] == [
+        "Inspect the task first.",
+        "Now answer.",
+    ]
+
+
+def test_run_task_logs_sub_model_call_made_from_the_repl(tmp_path) -> None:
+    """`llm_query` runs in the REPL worker and calls the LM in this process.
+    The log files that call under the step's REPL execution, with the prompt,
+    the options and the usage of the sub-model call."""
+    engine = _ScriptedEngine(
+        [
+            _step_completion(
+                "auto", "Ask the sub model.", "print(llm_query('what is 2+2?'))"
+            ),
+            "four",
+            _step_completion("auto", "Now answer.", "SUBMIT(answer='four')"),
+        ]
+    )
+    events: list[dict[str, object]] = []
+
+    task_run, _logger = run_task(
+        signature=_Signature,
+        run_config=RLMRunConfig(
+            api_base="https://example.invalid/v1",
+            model="openai/fake-model",
+            api_key="test-key",
+        ),
+        task_inputs={"task": "demo task"},
+        logger=RLMLogger(log_dir=tmp_path, on_event=events.append),
+        runtime=LocalProcessReplRuntime(),
+        build_lm_fn=lambda **kwargs: dspy.LM(
+            "openai/fake-model", engine=engine, cache=False, temperature=0.3, top_k=20
+        ),
+    )
+
+    assert task_run.final_outputs == {"answer": "four"}
+    assert [request.messages[-1].text for request in engine.requests][1] == (
+        "what is 2+2?"
+    )
+    # The answer of the sub model is the REPL output the next step sees.
+    assert "Output (5 chars):\nfour\n" in engine.requests[2].messages[-1].text
+
+    by_type: dict[str, list[dict[str, object]]] = {}
+    for event in domain_events_from_otel_records(events):
+        by_type.setdefault(str(event.get("event_type")), []).append(event)
+    (sub_request,) = by_type["subllm.request"]
+    (sub_response,) = by_type["subllm.response"]
+    (repl_request, _final_request) = by_type["repl.request"]
+    (tool_request,) = by_type["tool.request"]
+    assert sub_request["data"]["tool_name"] == "llm_query"
+    assert sub_request["data"]["prompt"] == "what is 2+2?"
+    assert sub_request["data"]["request_kwargs"]["temperature"] == 0.3
+    assert sub_request["data"]["request_kwargs"]["top_k"] == 20
+    assert sub_response["data"]["response"] == "four"
+    assert sub_response["stats"]["prompt_tokens"] == 30
+    assert sub_response["stats"]["generated_tokens"] == 10
+    # REPL execution -> llm_query tool call -> sub-model call.
+    assert tool_request["parent_call_id"] == repl_request["call_id"]
+    assert sub_request["parent_call_id"] == tool_request["call_id"]
+    assert sub_response["call_id"] == sub_request["call_id"]
+    assert len(by_type["llm.request"]) == 2
+
+
+def test_step_history_keeps_its_output_limit_as_steps_are_added() -> None:
+    history = dspy_rlm_module._StepHistory(max_output_chars=10)
+
+    for _ in range(2):
+        history = history.append(code="print('x' * 30)", output="x" * 30)
+
+    shortened = "Output (30 chars):\nxxxxx\n\n... (20 characters omitted) ...\n\nxxxxx"
+    assert history.format().count(shortened) == 2
 
 
 def test_repl_history_prompt_labels_each_step_output() -> None:
