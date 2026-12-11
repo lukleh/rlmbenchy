@@ -128,12 +128,13 @@ def test_build_lm_takes_any_other_model_for_a_chat_completions_server(
     assert lm.kwargs["api_key"] == "key-123"
 
 
-@pytest.mark.parametrize("name", ["provider", "engine", "model_type"])
+@pytest.mark.parametrize("name", ["provider", "engine", "model_type", "cache"])
 def test_build_lm_refuses_a_dspy_lm_argument_among_the_request_settings(
     name: str,
 ) -> None:
     """`dspy.LM` would take these for arguments of its own: `provider`, which
-    OpenRouter profiles used to carry, is its fine-tuning provider."""
+    OpenRouter profiles used to carry, is its fine-tuning provider, and
+    `cache` would turn on the response cache that runs are made without."""
     with pytest.raises(ValueError, match=f"lm.request.{name} is not a request"):
         build_lm(
             api_base="https://openrouter.ai/api/v1",

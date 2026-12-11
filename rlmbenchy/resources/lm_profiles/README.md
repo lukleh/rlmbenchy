@@ -87,10 +87,11 @@ Where a profile's requests go:
 - `reasoning_effort = "high"` is an older DSPy spelling of
   `reasoning = { effort = "high" }` and is still taken. The bundled
   profiles use the table.
-- `provider`, `engine`, `async_engine`, `model` and `model_type` are refused
-  when the LM is built. They are arguments of `dspy.LM` itself, which would
-  take them without sending anything; `provider` in particular is not
-  OpenRouter's routing preference.
+- `provider`, `engine`, `async_engine`, `model`, `model_type` and `cache`
+  are refused when the LM is built. They are arguments of `dspy.LM` itself,
+  which would take them without sending anything; `provider` in particular
+  is not OpenRouter's routing preference, and `cache` would turn on DSPy's
+  response cache, which runs are always made without.
 - `top_k` is the one known setting that is neither sent nor refused: the
   Chat Completions wire has no such field, so DSPy drops it and records the
   fact. The run log lists it under `adaptations` of the `llm.response`

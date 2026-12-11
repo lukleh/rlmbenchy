@@ -137,7 +137,16 @@ def resolve_model_api_key(
 # Arguments of ``dspy.LM`` that are not request settings. Written under
 # ``[lm.request]`` they would change how the LM is built without a word:
 # ``provider`` is DSPy's fine-tuning provider, not OpenRouter's routing table.
-_NOT_REQUEST_SETTINGS = ("provider", "engine", "async_engine", "model", "model_type")
+# ``cache`` would turn DSPy's response cache on; runs are made with it off
+# (see SECURITY.md).
+_NOT_REQUEST_SETTINGS = (
+    "provider",
+    "engine",
+    "async_engine",
+    "model",
+    "model_type",
+    "cache",
+)
 # A local server takes any key, and DSPy refuses to send none.
 _KEYLESS_SERVER_API_KEY = "not-needed"
 
