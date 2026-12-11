@@ -44,14 +44,15 @@ Before publishing a release:
 4. Upload to TestPyPI and smoke-test that installation.
 5. Publish the exact same artifacts to PyPI.
 
-The ChatGPT subscription-backed transport is an experimental compatibility
-feature, not a stable OpenAI Platform API. It directly calls the Codex
-Responses backend and reads an existing file-backed Codex access token without
-refreshing it or modifying the Codex credential file. Release notes and public
-documentation must preserve that experimental label and direct users to run
-`codex login -c cli_auth_credentials_store=file` when the cached token is
-missing or expired. File-backed authentication stores sensitive tokens in
-plaintext, so documentation must also tell users to protect `auth.json` like a
+The ChatGPT subscription profiles are an experimental feature, not a stable
+OpenAI Platform API. They run on DSPy's built-in `openai-codex` route, which
+calls the Codex Responses backend. DSPy reads the file-backed Codex login in
+`~/.codex/auth.json`, and refreshes and rewrites it when the access token is
+about to expire. Release notes and public documentation must preserve the
+experimental label, say that the credential file can be rewritten, and direct
+users to run `codex login -c cli_auth_credentials_store=file` when the login
+is missing. File-backed authentication stores sensitive tokens in plaintext,
+so documentation must also tell users to protect `auth.json` like a
 password.
 
 ## References

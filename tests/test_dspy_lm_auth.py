@@ -1,55 +1,54 @@
 from __future__ import annotations
 
-import json
-import subprocess
-import sys
-import textwrap
-import warnings
+import asyncio
+import hashlib
 from pathlib import Path
-from types import SimpleNamespace
 
 import dspy
 import pytest
-from dspy.lm15 import Message, Request
-from dspy.utils.exceptions import (
-    ContextWindowExceededError as DspyContextWindowExceededError,
-)
-from litellm import ContextWindowExceededError as LitellmContextWindowExceededError
 
-from rlmbenchy.lm_config import validate_supported_parameters_for_openrouter
-from rlmbenchy.rlm.lm import ChatGPTResponsesEngine, build_lm, resolve_model_api_key
+from rlmbenchy.lm_config import parse_lm_config
+from rlmbenchy.rlm.lm import SubscriptionLM, build_lm, resolve_model_api_key
 from rlmbenchy.workbench.config import load_lm_profile
+from tests.lm_wire import (
+    NativeWire,
+    responses_created,
+    responses_failed,
+    responses_text,
+)
+
+_SUBSCRIPTION_MODEL = "openai-codex:gpt-6.2-sol"
+_OTHER_HOST = "https://example.invalid/v1"
 
 
 def test_load_config_parses_optional_lm_auth_fields(tmp_path: Path) -> None:
-    config_path = tmp_path / "chatgpt.toml"
+    config_path = tmp_path / "server.toml"
     config_path.write_text(
         """
 [lm]
-api_base = "https://chatgpt.com/backend-api/codex"
-model = "chatgpt/gpt-6.2-sol"
-api_key_env = "CHATGPT_TEST_KEY"
+api_base = "https://example.com/v1"
+model = "some-model"
+api_key_env = "SERVER_TEST_KEY"
 """.strip(),
         encoding="utf-8",
     )
 
     config = load_lm_profile(config_path)
 
-    assert config.api_base == "https://chatgpt.com/backend-api/codex"
-    assert config.model == "chatgpt/gpt-6.2-sol"
+    assert config.api_base == "https://example.com/v1"
+    assert config.model == "some-model"
     assert config.api_key is None
-    assert config.api_key_env == "CHATGPT_TEST_KEY"
+    assert config.api_key_env == "SERVER_TEST_KEY"
 
 
 def test_load_config_preserves_reasoning_effort_without_allowlist(
     tmp_path: Path,
 ) -> None:
-    config_path = tmp_path / "chatgpt_custom_effort.toml"
+    config_path = tmp_path / "custom_effort.toml"
     config_path.write_text(
         """
 [lm]
-api_base = "https://chatgpt.com/backend-api/codex"
-model = "chatgpt/gpt-6.2-sol"
+model = "openai-codex:gpt-6.2-sol"
 
 [lm.request]
 reasoning = { effort = "future-tier" }
@@ -62,47 +61,32 @@ reasoning = { effort = "future-tier" }
     assert config.request_kwargs["reasoning"] == {"effort": "future-tier"}
 
 
-def test_load_config_parses_explicit_lm_transport(tmp_path: Path) -> None:
-    config_path = tmp_path / "chatgpt_transport.toml"
-    config_path.write_text(
-        """
-[lm]
-api_base = "https://chatgpt.com/backend-api/codex"
-model = "chatgpt/gpt-6.2-sol"
-transport = "chatgpt_responses"
-""".strip(),
-        encoding="utf-8",
-    )
-
-    config = load_lm_profile(config_path)
-
-    assert config.lm_transport == "chatgpt_responses"
-
-
 def test_resolve_model_api_key_from_named_env(monkeypatch):
-    monkeypatch.setenv("CHATGPT_TEST_KEY", "test-value")
+    monkeypatch.setenv("SERVER_TEST_KEY", "test-value")
 
     resolved = resolve_model_api_key(
-        api_base="https://chatgpt.com/backend-api/codex",
-        api_key_env="CHATGPT_TEST_KEY",
+        api_base="https://example.com/v1",
+        api_key_env="SERVER_TEST_KEY",
     )
 
     assert resolved == "test-value"
 
 
 def test_resolve_model_api_key_prefers_env_over_explicit_key(monkeypatch) -> None:
-    monkeypatch.setenv("CHATGPT_TEST_KEY", "test-value")
+    monkeypatch.setenv("SERVER_TEST_KEY", "test-value")
 
     resolved = resolve_model_api_key(
-        api_base="https://chatgpt.com/backend-api/codex",
+        api_base="https://example.com/v1",
         api_key="config-key",
-        api_key_env="CHATGPT_TEST_KEY",
+        api_key_env="SERVER_TEST_KEY",
     )
 
     assert resolved == "test-value"
 
 
-def test_resolve_model_api_key_defaults_blank_for_non_chatgpt_non_openrouter() -> None:
+def test_resolve_model_api_key_defaults_blank_for_a_server_that_is_not_openrouter() -> (
+    None
+):
     resolved = resolve_model_api_key(
         api_base="https://example.com/v1",
     )
@@ -110,124 +94,7 @@ def test_resolve_model_api_key_defaults_blank_for_non_chatgpt_non_openrouter() -
     assert resolved == ""
 
 
-def test_resolve_model_api_key_from_codex_auth(monkeypatch, tmp_path: Path) -> None:
-    codex_home = tmp_path / ".codex"
-    monkeypatch.setenv("CODEX_HOME", str(codex_home))
-    auth_file = codex_home / "auth.json"
-    auth_file.parent.mkdir(parents=True)
-    auth_file.write_text(
-        json.dumps(
-            {
-                "tokens": {
-                    "access_token": (
-                        "eyJhbGciOiJIUzI1NiJ9."
-                        "eyJleHAiOjQxMDI0NDQ4MDAsImh0dHBzOi8vYXBpLm9wZW5haS5jb20vYXV0aCI6eyJjaGF0Z3B0X2FjY291bnRfaWQiOiJhY2N0XzEyMyJ9fQ."
-                        "signature"
-                    ),
-                    "refresh_token": "refresh-123",
-                    "id_token": "id-token-123",
-                    "account_id": "acct_123",
-                }
-            }
-        ),
-        encoding="utf-8",
-    )
-
-    resolved = resolve_model_api_key(
-        api_base="https://chatgpt.com/backend-api/codex",
-    )
-
-    assert resolved.startswith("eyJhbGciOiJIUzI1NiJ9.")
-
-
-_CHATGPT_API_BASE = "https://chatgpt.com/backend-api/codex"
-
-
-def _chatgpt_lm(**request_kwargs: object) -> dspy.LM:
-    return build_lm(
-        api_base=_CHATGPT_API_BASE,
-        model="chatgpt/gpt-6.2-sol",
-        api_key="access-123",
-        request_kwargs=dict(request_kwargs),
-        num_retries=0,
-    )
-
-
-class _FakeResponsesStream:
-    """LiteLLM Responses stream stand-in that completes with a fixed payload."""
-
-    def __init__(self, payload: dict[str, object]) -> None:
-        self.completed_response = SimpleNamespace(response=payload)
-
-    def __iter__(self):
-        return iter(())
-
-
-def _patch_litellm_responses(
-    monkeypatch: pytest.MonkeyPatch,
-    payload: dict[str, object],
-) -> list[dict[str, object]]:
-    calls: list[dict[str, object]] = []
-
-    def _fake_responses(**kwargs: object) -> _FakeResponsesStream:
-        calls.append(kwargs)
-        return _FakeResponsesStream(payload)
-
-    monkeypatch.setattr("litellm.responses", _fake_responses)
-    return calls
-
-
-def test_build_lm_uses_codex_headers_for_chatgpt(monkeypatch) -> None:
-    monkeypatch.setattr(
-        "rlmbenchy.rlm.lm.resolve_chatgpt_auth",
-        lambda **kwargs: SimpleNamespace(
-            access_token="access-123", account_id="acct_123"
-        ),
-    )
-
-    lm = build_lm(
-        api_base=_CHATGPT_API_BASE,
-        model="chatgpt/gpt-6.2-sol",
-        api_key="",
-        request_kwargs={"reasoning": {"effort": "high"}, "timeout": 30},
-    )
-
-    assert lm.model == "openai/gpt-6.2-sol"
-    assert lm.model_type == "responses"
-    assert lm.cache is False
-    engine = lm.engine
-    assert isinstance(engine, ChatGPTResponsesEngine)
-    assert engine.api_base == _CHATGPT_API_BASE
-    assert engine.extra_headers["ChatGPT-Account-Id"] == "acct_123"
-    assert engine.timeout == 30
-    # Client settings live on the engine; only generation options stay on the LM.
-    assert lm.kwargs["reasoning"] == {"effort": "high"}
-    assert not {"api_base", "api_key", "extra_headers", "timeout"} & set(lm.kwargs)
-    assert "access-123" not in repr(engine)
-
-
-def test_build_lm_keeps_explicit_reasoning_field_for_chatgpt() -> None:
-    """The ChatGPT transport does not use DSPy's native reasoning path, so a
-    signature keeps its explicit reasoning output field."""
-
-    class _WithReasoning(dspy.Signature):
-        question: str = dspy.InputField()
-        reasoning: dspy.Reasoning = dspy.OutputField()
-        answer: str = dspy.OutputField()
-
-    lm = _chatgpt_lm(reasoning={"effort": "high"})
-    lm_kwargs: dict[str, object] = {}
-
-    adapted = dspy.Reasoning.adapt_to_native_lm_feature(
-        _WithReasoning, "reasoning", lm, lm_kwargs
-    )
-
-    assert lm.supports_reasoning is False
-    assert "reasoning" in adapted.output_fields
-    assert lm_kwargs == {}
-
-
-def test_build_lm_routes_other_transports_through_litellm_engine() -> None:
+def test_build_lm_sends_an_openrouter_model_to_dspy_as_written() -> None:
     lm = build_lm(
         api_base="https://openrouter.ai/api/v1",
         model="openrouter/openai/gpt-oss-20b",
@@ -235,362 +102,387 @@ def test_build_lm_routes_other_transports_through_litellm_engine() -> None:
         request_kwargs={"temperature": 1.0},
     )
 
-    assert lm.engine == "litellm"
-    assert lm.model_type == "chat"
+    assert lm.model == "openrouter/openai/gpt-oss-20b"
+    # DSPy's native engine, which refuses a setting and has no fallback.
+    assert lm.engine == "lm15"
     assert lm.kwargs["api_base"] == "https://openrouter.ai/api/v1"
     assert lm.kwargs["temperature"] == 1.0
-
-
-def test_build_lm_fails_fast_for_official_codex_shape() -> None:
-    with pytest.raises(RuntimeError, match="backend-api/codex"):
-        build_lm(
-            api_base="https://chatgpt.com/backend-api",
-            model="chatgpt/gpt-6.2-sol",
-            api_key="access-123",
-        )
-
-
-def test_build_lm_rejects_chatgpt_responses_transport_for_non_chatgpt_api_base() -> (
-    None
-):
-    with pytest.raises(ValueError, match="requires a ChatGPT api_base"):
-        build_lm(
-            api_base="https://openrouter.ai/api/v1",
-            model="openrouter/openai/gpt-oss-20b",
-            api_key="",
-            lm_transport="chatgpt_responses",
-        )
-
-
-def test_validate_supported_parameters_skips_non_openrouter_silently(capsys) -> None:
-    validate_supported_parameters_for_openrouter(
-        api_base="https://chatgpt.com/backend-api/codex",
-        model="chatgpt/gpt-6.2-sol",
-        supported_parameter_mode="warn",
-        ignore_unsupported_parameters=frozenset(),
-        request_params={"temperature": 1.0},
-    )
-
-    assert capsys.readouterr().out == ""
-
-
-def test_validate_supported_parameters_warns_on_stderr(
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    monkeypatch.setattr(
-        "rlmbenchy.lm_config.fetch_openrouter_supported_parameters",
-        lambda model: {"temperature"},
-    )
-
-    validate_supported_parameters_for_openrouter(
-        api_base="https://openrouter.ai/api/v1",
-        model="openrouter/openai/gpt-oss-20b",
-        supported_parameter_mode="warn",
-        ignore_unsupported_parameters=frozenset(),
-        request_params={"definitely_not_supported": 1},
-    )
-
-    captured = capsys.readouterr()
-    assert captured.out == ""
-    assert "validation_warning=unsupported parameters" in captured.err
-
-
-def test_validate_supported_parameters_error_mode_raises(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(
-        "rlmbenchy.lm_config.fetch_openrouter_supported_parameters",
-        lambda model: {"temperature"},
-    )
-
-    with pytest.raises(ValueError, match="unsupported parameters"):
-        validate_supported_parameters_for_openrouter(
-            api_base="https://openrouter.ai/api/v1",
-            model="openrouter/openai/gpt-oss-20b",
-            supported_parameter_mode="error",
-            ignore_unsupported_parameters=frozenset(),
-            request_params={"definitely_not_supported": 1},
-        )
+    assert lm.cache is False
 
 
 @pytest.mark.parametrize(
-    ("supported", "request_params"),
-    [
-        # DSPy and LiteLLM act on these themselves; no provider lists them.
-        ({"temperature"}, {"num_retries": 2}),
-        ({"temperature"}, {"timeout": 120, "cache": False}),
-        ({"temperature"}, {"extra_headers": {"X-Title": "bench"}}),
-        # One token limit under two names.
-        ({"max_tokens"}, {"max_completion_tokens": 2000}),
-        ({"max_completion_tokens"}, {"max_tokens": 2000}),
-    ],
+    "model", ["gpt-oss-20b", "nvidia/nemotron-3.5-super-vl-120b-a12b"]
 )
-def test_validate_supported_parameters_accepts_client_settings_and_limit_names(
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-    supported: set[str],
-    request_params: dict[str, object],
+def test_build_lm_takes_any_other_model_for_a_chat_completions_server(
+    model: str,
 ) -> None:
-    monkeypatch.setattr(
-        "rlmbenchy.lm_config.fetch_openrouter_supported_parameters",
-        lambda model: supported,
+    lm = build_lm(
+        api_base="http://127.0.0.1:8001/v1",
+        model=model,
+        api_key="key-123",
     )
 
-    validate_supported_parameters_for_openrouter(
-        api_base="https://openrouter.ai/api/v1",
-        model="openrouter/openai/gpt-oss-20b",
-        supported_parameter_mode="error",
-        ignore_unsupported_parameters=frozenset(),
-        request_params=dict(request_params),
-    )
-
-    assert capsys.readouterr().err == ""
+    assert lm.model == f"openai/{model}"
+    assert lm.engine == "lm15"
+    assert lm.model_type == "chat"
+    assert lm.kwargs["api_key"] == "key-123"
 
 
-def test_validate_supported_parameters_still_refuses_an_unlisted_token_limit(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("name", ["provider", "engine", "model_type", "cache"])
+def test_build_lm_refuses_a_dspy_lm_argument_among_the_request_settings(
+    name: str,
 ) -> None:
-    monkeypatch.setattr(
-        "rlmbenchy.lm_config.fetch_openrouter_supported_parameters",
-        lambda model: {"temperature"},
-    )
-
-    with pytest.raises(ValueError, match="max_tokens"):
-        validate_supported_parameters_for_openrouter(
+    """`dspy.LM` would take these for arguments of its own: `provider`, which
+    OpenRouter profiles used to carry, is its fine-tuning provider, and
+    `cache` would turn on the response cache that runs are made without."""
+    with pytest.raises(ValueError, match=f"lm.request.{name} is not a request"):
+        build_lm(
             api_base="https://openrouter.ai/api/v1",
             model="openrouter/openai/gpt-oss-20b",
-            supported_parameter_mode="error",
-            ignore_unsupported_parameters=frozenset(),
-            request_params={"max_tokens": 2000, "num_retries": 2},
+            api_key="key-123",
+            request_kwargs={name: {"sort": "price"}},
         )
 
 
-def test_chatgpt_engine_sends_streamed_responses_request(
-    monkeypatch: pytest.MonkeyPatch,
+# ---------------------------------------------------------------------------
+# The ChatGPT subscription route: `openai-codex:...`
+# ---------------------------------------------------------------------------
+
+
+def _subscription_lm(**request_kwargs: object) -> dspy.LM:
+    return build_lm(
+        api_base=None,
+        model=_SUBSCRIPTION_MODEL,
+        api_key="",
+        request_kwargs=dict(request_kwargs),
+        num_retries=0,
+    )
+
+
+def _write_profile(tmp_path: Path, lines: str) -> Path:
+    path = tmp_path / "subscription.toml"
+    path.write_text(lines, encoding="utf-8")
+    return path
+
+
+def test_subscription_profile_gets_no_default_api_base_or_temperature(
+    tmp_path: Path,
 ) -> None:
-    calls = _patch_litellm_responses(
-        monkeypatch,
-        {
-            "id": "resp_123",
-            "status": "completed",
-            "output": [
-                {
-                    "type": "message",
-                    "content": [{"type": "output_text", "text": "Final answer"}],
-                }
-            ],
-        },
-    )
-    lm = _chatgpt_lm(
-        reasoning={"effort": "high"},
-        temperature=1.0,
-        max_tokens=64000,
-        top_p=0.9,
-        seed=7,
-        text={"verbosity": "low"},
-        timeout=30,
-    )
-    request = Request(
-        model=lm.model,
-        system="Follow the format.",
-        messages=(Message.user("hello"),),
-        config=dspy.lm15.Config(
-            temperature=1.0,
-            max_tokens=64000,
-            top_p=0.9,
-            seed=7,
-            reasoning=dspy.lm15.Reasoning(effort="high"),
-            extensions={"text": {"verbosity": "low"}},
-        ),
+    """Every other profile without an `api_base` gets OpenRouter's, and a
+    default temperature. DSPy would send the subscription token to that
+    address, and the ChatGPT backend rejects a temperature."""
+    profile = load_lm_profile(
+        _write_profile(tmp_path, f'[lm]\nmodel = "{_SUBSCRIPTION_MODEL}"\n')
     )
 
-    response = lm(request)
-
-    assert response.text == "Final answer"
-    (call,) = calls
-    assert call["model"] == "openai/gpt-6.2-sol"
-    assert call["api_base"] == _CHATGPT_API_BASE
-    assert call["api_key"] == "access-123"
-    assert call["stream"] is True
-    assert call["store"] is False
-    assert call["timeout"] == 30
-    assert call["num_retries"] == 0
-    assert call["instructions"] == "Follow the format."
-    assert call["input"] == [
-        {"role": "user", "content": [{"type": "input_text", "text": "hello"}]}
-    ]
-    assert call["reasoning"] == {"effort": "high"}
-    assert call["text"] == {"verbosity": "low"}
-    assert call["seed"] == 7
-    # The backend rejects sampling and length controls.
-    assert not {"temperature", "top_p", "max_output_tokens", "max_tokens"} & set(call)
+    assert profile.api_base is None
+    assert profile.request_kwargs == {}
+    assert profile.api_key is None
+    assert profile.api_key_env is None
 
 
 @pytest.mark.parametrize(
-    ("reasoning", "sent"),
+    ("setting", "line"),
     [
-        # DSPy asks for an "auto" summary on every reasoning request; the
-        # backend gets one only when the profile names it.
-        ({"effort": "low"}, {"effort": "low"}),
-        (
-            {"effort": "low", "summary": "detailed"},
-            {"effort": "low", "summary": "detailed"},
-        ),
+        ("api_base", f'api_base = "{_OTHER_HOST}"'),
+        ("api_base", 'api_base = "https://chatgpt.com/backend-api/codex"'),
+        ("api_key", 'api_key = "some-key"'),
+        ("api_key_env", 'api_key_env = "OPENAI_API_KEY"'),
     ],
 )
-def test_chatgpt_engine_sends_reasoning_summary_only_when_profile_names_one(
-    monkeypatch: pytest.MonkeyPatch,
-    reasoning: dict[str, str],
-    sent: dict[str, str],
+def test_subscription_profile_with_an_address_or_a_key_does_not_load(
+    setting: str, line: str, tmp_path: Path
 ) -> None:
-    calls = _patch_litellm_responses(monkeypatch, {"id": "resp_123", "output": []})
+    path = _write_profile(tmp_path, f'[lm]\nmodel = "{_SUBSCRIPTION_MODEL}"\n{line}\n')
 
-    _chatgpt_lm(reasoning=reasoning)("hello")
-
-    (call,) = calls
-    assert call["reasoning"] == sent
+    with pytest.raises(ValueError, match=rf"lm\.{setting} cannot be set"):
+        load_lm_profile(path)
 
 
-def test_chatgpt_engine_defaults_instructions_without_system_prompt(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        pytest.param({"api_base": _OTHER_HOST}, id="api_base"),
+        pytest.param(
+            {"api_base": "https://openrouter.ai/api/v1"}, id="openrouter-default"
+        ),
+        pytest.param(
+            {"api_base": None, "request_kwargs": {"api_base": _OTHER_HOST}},
+            id="request-api_base",
+        ),
+        pytest.param(
+            {"api_base": None, "request_kwargs": {"base_url": _OTHER_HOST}},
+            id="request-base_url",
+        ),
+        pytest.param({"api_base": None, "base_url": _OTHER_HOST}, id="base_url"),
+    ],
+)
+def test_build_lm_refuses_an_api_base_for_a_subscription_model_before_building(
+    arguments: dict[str, object], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    calls = _patch_litellm_responses(monkeypatch, {"id": "resp_123", "output": []})
+    """DSPy's route sends the subscription token to the address it is given.
+    No LM is built for one, so none can be called."""
 
-    _chatgpt_lm()("hello")
+    def _no_lm(*args: object, **kwargs: object) -> None:
+        raise AssertionError("an LM was built")
 
-    assert calls[0]["instructions"] == "You are a concise assistant."
+    monkeypatch.setattr("rlmbenchy.rlm.lm.SubscriptionLM", _no_lm)
+    monkeypatch.setattr(dspy, "LM", _no_lm)
+
+    with pytest.raises(ValueError, match="subscription token"):
+        build_lm(model=_SUBSCRIPTION_MODEL, api_key="", **arguments)  # type: ignore[arg-type]
 
 
-def test_chatgpt_engine_suppresses_known_pydantic_usage_warning(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("variable", ["OPENAI-CODEX_API_BASE", "OPENAI-CODEX_BASE_URL"])
+@pytest.mark.parametrize("when", ["build", "call"])
+@pytest.mark.usefixtures("codex_home")
+def test_subscription_model_is_refused_while_the_environment_names_an_address(
+    variable: str, when: str, monkeypatch: pytest.MonkeyPatch, native_wire: NativeWire
 ) -> None:
-    class _WarningStream(_FakeResponsesStream):
-        def __iter__(self):
-            warnings.warn_explicit(
-                (
-                    "Pydantic serializer warnings:\n"
-                    "PydanticSerializationUnexpectedValue(Expected `ResponseAPIUsage`)"
-                ),
-                category=UserWarning,
-                filename="pydantic/main.py",
-                lineno=1,
-                module="pydantic.main",
-            )
-            return iter(())
-
-    monkeypatch.setattr(
-        "litellm.responses",
-        lambda **kwargs: _WarningStream({"id": "resp_123", "output": []}),
-    )
-    lm = _chatgpt_lm()
-
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always")
+    """With no address on the LM or the call, DSPy takes one from the
+    environment and sends the subscription token there."""
+    if when == "build":
+        monkeypatch.setenv(variable, _OTHER_HOST)
+        with pytest.raises(ValueError, match=variable):
+            build_lm(api_base=None, model=_SUBSCRIPTION_MODEL, api_key="")
+        return
+    lm = build_lm(api_base=None, model=_SUBSCRIPTION_MODEL, api_key="")
+    monkeypatch.setenv(variable, _OTHER_HOST)
+    with pytest.raises(ValueError, match=variable):
         lm("hello")
-
-    assert [str(item.message) for item in caught] == []
-
-
-def test_failed_chatgpt_call_prints_no_litellm_banner() -> None:
-    """DSPy silences LiteLLM's help banner when its own LiteLLM engine first
-    runs. A process that only uses the ChatGPT transport never runs that
-    engine, so the transport has to load LiteLLM the same way."""
-    script = textwrap.dedent(
-        """
-        import httpx
-
-        import rlmbenchy.rlm.lm as lm_module
+    assert native_wire.urls == []
 
 
-        def refuse(self, request, **kwargs):
-            body = {"error": {"message": "slow down"}}
-            return httpx.Response(429, json=body, request=request)
-
-
-        httpx.Client.send = refuse
-        lm_module.resolve_chatgpt_auth = lambda **kwargs: None
-        lm = lm_module.build_lm(
-            api_base="https://chatgpt.com/backend-api/codex",
-            model="chatgpt/gpt-6.2-sol",
-            api_key="test-key",
-            lm_transport="chatgpt_responses",
-            num_retries=0,
-        )
-        try:
-            lm("hello")
-        except Exception as error:
-            print(type(error).__name__)
-        """
-    )
-
-    result = subprocess.run(
-        [sys.executable, "-W", "ignore", "-c", script],
-        capture_output=True,
-        check=True,
-        text=True,
-    )
-
-    assert result.stdout.strip() == "LMRateLimitError"
-
-
-def test_chatgpt_engine_maps_context_window_error(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    ("model", "api_base"),
+    [
+        ("chatgpt/gpt-6.2-sol", "https://chatgpt.com/backend-api/codex"),
+        ("chatgpt/gpt-6.2-sol", None),
+        ("gpt-6.2-sol", "https://chatgpt.com/backend-api/codex"),
+        ("gpt-6.2-sol", "https://chatgpt.com/backend-api"),
+    ],
+)
+def test_a_profile_for_the_earlier_chatgpt_transport_is_refused_by_name(
+    model: str, api_base: str | None
 ) -> None:
-    def _raise_context_window(**kwargs):
-        raise LitellmContextWindowExceededError(
-            "too long",
-            model=kwargs["model"],
-            llm_provider="openai",
+    """Read as it stands it would be a Chat Completions request to the
+    ChatGPT backend."""
+    with pytest.raises(ValueError, match="openai-codex:<model>"):
+        build_lm(api_base=api_base, model=model, api_key="")
+    lm_table = {"model": model, **({"api_base": api_base} if api_base else {})}
+    with pytest.raises(ValueError, match="openai-codex:<model>"):
+        parse_lm_config(
+            {"lm": lm_table},
+            default_api_base="https://openrouter.ai/api/v1",
+            default_model="openrouter/openai/gpt-oss-20b",
         )
 
-    monkeypatch.setattr("litellm.responses", _raise_context_window)
-    lm = _chatgpt_lm()
 
-    with pytest.raises(DspyContextWindowExceededError, match="openai/gpt-6.2-sol"):
-        lm("hello")
+def test_build_lm_refuses_a_key_for_a_subscription_model() -> None:
+    """DSPy ignores a key on this route. A profile that names one would look
+    as if it chose the account."""
+    with pytest.raises(ValueError, match="takes no API key"):
+        build_lm(api_base=None, model=_SUBSCRIPTION_MODEL, api_key="some-key")
 
 
-def test_chatgpt_lm_returns_outputs_and_records_history(
-    monkeypatch: pytest.MonkeyPatch,
+def test_build_lm_needs_an_api_base_for_a_model_dspy_does_not_route() -> None:
+    with pytest.raises(ValueError, match="needs an api_base"):
+        build_lm(api_base=None, model="gpt-oss-20b", api_key="")
+
+
+@pytest.mark.usefixtures("codex_home")
+def test_build_lm_sends_a_subscription_model_to_dspy_as_written() -> None:
+    lm = _subscription_lm(reasoning={"effort": "high"})
+
+    assert isinstance(lm, SubscriptionLM)
+    assert lm.model == _SUBSCRIPTION_MODEL
+    assert lm.engine == "lm15"
+    assert lm.kwargs["reasoning"] == {"effort": "high"}
+    assert not {"api_base", "base_url", "api_key"} & set(lm.kwargs)
+    assert lm.cache is False
+
+
+@pytest.mark.usefixtures("codex_home")
+@pytest.mark.parametrize("name", ["api_base", "base_url"])
+@pytest.mark.parametrize("how", ["call", "copy", "acall"])
+def test_subscription_lm_refuses_an_api_base_at_call_time(
+    name: str, how: str, native_wire: NativeWire
 ) -> None:
-    raw_response = {
-        "id": "resp_123",
-        "model": "gpt-6.2-sol",
-        "status": "completed",
-        "usage": {"input_tokens": 5, "output_tokens": 7, "total_tokens": 12},
-        "output": [
-            {"type": "reasoning", "summary": [{"text": "Think first."}]},
-            {
-                "type": "function_call",
-                "call_id": "call_123",
-                "name": "lookup",
-                "arguments": '{"city": "Brno"}',
-            },
-            {
-                "type": "message",
-                "content": [{"type": "output_text", "text": "Final answer"}],
-            },
+    lm = _subscription_lm()
+
+    with pytest.raises(ValueError, match="subscription token"):
+        if how == "call":
+            lm("hello", **{name: _OTHER_HOST})
+        elif how == "copy":
+            lm.copy(**{name: _OTHER_HOST})("hello")
+        else:
+            asyncio.run(lm.acall("hello", **{name: _OTHER_HOST}))
+
+    assert native_wire.urls == []
+
+
+def test_subscription_call_leaves_a_valid_login_untouched(
+    codex_home: Path, native_wire: NativeWire
+) -> None:
+    """DSPy rewrites the login only to refresh a token that is about to
+    expire."""
+    login = codex_home / ".codex" / "auth.json"
+    before = hashlib.sha256(login.read_bytes()).hexdigest()
+
+    assert _subscription_lm()("hello") == ["ok"]
+
+    assert hashlib.sha256(login.read_bytes()).hexdigest() == before
+    assert len(native_wire.urls) == 1
+
+
+def test_subscription_lm_without_a_login_fails_as_an_lm_error(
+    native_wire: NativeWire,
+) -> None:
+    """Without the `codex_home` fixture a test finds no login, never the one
+    of whoever runs the tests."""
+    with pytest.raises(dspy.LMError, match="codex login"):
+        _subscription_lm()("hello")
+
+    assert native_wire.urls == []
+
+
+_FAILED_STREAMS = [
+    pytest.param(
+        lambda model: [responses_created(model), responses_failed(model)],
+        id="failed",
+    ),
+    pytest.param(
+        lambda model: [
+            responses_created(model),
+            responses_failed(model, code="rate_limit_exceeded"),
         ],
-    }
-    _patch_litellm_responses(monkeypatch, raw_response)
-    lm = _chatgpt_lm()
+        id="rate-limited",
+    ),
+    pytest.param(
+        lambda model: [
+            responses_created(model),
+            *responses_text("half an ans"),
+            responses_failed(model),
+        ],
+        id="failed-after-text",
+    ),
+    pytest.param(
+        lambda model: [responses_created(model), *responses_text("half an ans")],
+        id="ended-without-completing",
+    ),
+]
 
-    outputs = lm("hello")
 
-    (output,) = outputs
-    assert output["text"] == "Final answer"
-    assert output["reasoning_content"] == "Think first."
-    (tool_call,) = output["tool_calls"]
-    assert tool_call["id"] == "call_123"
-    assert tool_call["function"] == {
-        "name": "lookup",
-        "arguments": '{"city": "Brno"}',
-    }
-    (entry,) = lm.history
-    assert entry["response"].provider_data == raw_response
-    assert entry["usage"]["prompt_tokens"] == 5
-    assert entry["usage"]["completion_tokens"] == 7
-    assert entry["usage"]["total_tokens"] == 12
-    assert entry["response_model"] == "gpt-6.2-sol"
-    assert entry["model_type"] == "responses"
+@pytest.mark.usefixtures("codex_home")
+def test_dspy_returns_a_failed_response_as_an_empty_answer(
+    native_wire: NativeWire,
+) -> None:
+    """The DSPy 3.5.0 behaviour `SubscriptionLM` exists for: a stream that
+    ends in `response.failed` comes back as an answer with no text and no
+    usage. When this test fails, DSPy reports the failure itself and the
+    check in `SubscriptionLM.update_history` can go."""
+    native_wire.stream_events = lambda model: [
+        responses_created(model),
+        responses_failed(model),
+    ]
+    lm = dspy.LM(_SUBSCRIPTION_MODEL, engine="lm15", cache=False, num_retries=0)
+
+    assert lm("hello") == [""]
+    assert lm.history[-1]["usage"] == {}
+
+
+@pytest.mark.usefixtures("codex_home")
+def test_subscription_call_with_several_candidates_that_report_usage_succeeds(
+    native_wire: NativeWire,
+) -> None:
+    """DSPy records the candidates of an `n > 1` call as a tuple."""
+    outputs = _subscription_lm()("hello", n=2)
+
+    assert len(outputs) == 2
+    assert len(native_wire.urls) == 2
+
+
+@pytest.mark.usefixtures("codex_home")
+@pytest.mark.parametrize("events", _FAILED_STREAMS)
+def test_subscription_response_without_usage_is_a_failed_call(
+    events: object, native_wire: NativeWire
+) -> None:
+    native_wire.stream_events = events  # type: ignore[assignment]
+    lm = _subscription_lm()
+
+    with pytest.raises(dspy.LMProviderError, match="without a usage record"):
+        lm("hello")
+
+    assert len(native_wire.urls) == 1
+
+
+@pytest.mark.usefixtures("codex_home")
+@pytest.mark.parametrize("adapter_mode", ["auto", "chat", "json", "xml"])
+def test_subscription_step_without_usage_is_an_lm_error_not_a_parse_failure(
+    adapter_mode: str, native_wire: NativeWire
+) -> None:
+    """An empty answer would not parse, and `auto` would ask again in JSON
+    format. The step fails on the first request instead."""
+    from rlmbenchy.rlm.runtime import build_adapter
+
+    class _Action(dspy.Signature):
+        variables_info: str = dspy.InputField()
+        reasoning: str = dspy.OutputField()
+        code: str = dspy.OutputField()
+
+    native_wire.stream_events = lambda model: [
+        responses_created(model),
+        responses_failed(model),
+    ]
+
+    with (
+        dspy.context(lm=_subscription_lm(), adapter=build_adapter(adapter_mode)),
+        pytest.raises(dspy.LMProviderError, match="without a usage record"),
+    ):
+        dspy.Predict(_Action)(variables_info="none")
+
+    assert len(native_wire.urls) == 1
+
+
+@pytest.mark.usefixtures("codex_home")
+def test_task_run_records_a_response_without_usage_as_an_lm_error(
+    native_wire: NativeWire, tmp_path: Path
+) -> None:
+    """The run loop stops on the failed call. It does not count a parse
+    failure and ask again."""
+    from rlmbenchy.logger.otel import domain_events_from_otel_records
+    from rlmbenchy.logger.rlm_logger import RLMLogger
+    from rlmbenchy.rlm.executor import run_task
+    from rlmbenchy.rlm.types import RLMRunConfig, StopReason
+
+    native_wire.stream_events = lambda model: [
+        responses_created(model),
+        responses_failed(model),
+    ]
+    records: list[dict[str, object]] = []
+
+    task_run, _logger = run_task(
+        signature="task -> answer",
+        run_config=RLMRunConfig(
+            api_base=None,
+            model=_SUBSCRIPTION_MODEL,
+            api_key="",
+            request_kwargs={"reasoning": {"effort": "low"}, "seed": 1},
+        ),
+        task_inputs={"task": "demo task"},
+        logger=RLMLogger(log_dir=tmp_path, on_event=records.append),
+        repl_backend="local",
+    )
+
+    assert task_run.status == "error"
+    assert task_run.stop_reason == StopReason.EXECUTION_ERROR.value
+    assert "LMProviderError" in str(task_run.error)
+    assert "without a usage record" in str(task_run.error)
+    assert len(native_wire.urls) == 1
+    events = domain_events_from_otel_records(records)
+    kinds = [event["event_type"] for event in events]
+    assert kinds.count("llm.error") == 1
+    assert "llm.response" not in kinds
+    (error,) = [event for event in events if event["event_type"] == "llm.error"]
+    assert error["data"]["error_type"] == "LMProviderError"
+    assert StopReason.PARSE_FAILURE.value not in str(events)

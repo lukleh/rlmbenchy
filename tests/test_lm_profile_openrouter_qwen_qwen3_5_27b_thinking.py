@@ -28,12 +28,5 @@ def test_profile_identity(profile: LMProfile) -> None:
 def test_profile_request_defaults(profile: LMProfile) -> None:
     assert_profile_request(
         profile,
-        {
-            "temperature": 0.6,
-            "top_p": 0.95,
-            "top_k": 20,
-            "reasoning": {"enabled": True},
-            "provider": {"sort": "price"},
-        },
-        ignore_unsupported_parameters=("provider",),
+        {"temperature": 0.6, "top_p": 0.95, "reasoning": {"effort": "medium"}},
     )

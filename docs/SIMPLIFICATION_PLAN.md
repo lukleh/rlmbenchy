@@ -128,7 +128,6 @@ large module instead of concentrated behind a small API.
 
 - `rlmbenchy/rlm/_response_extraction.py`
 - `rlmbenchy/rlm/runtime.py`
-- `rlmbenchy/litellm_responses.py`
 - tests currently covering extraction behavior
 
 ### Acceptance Criteria

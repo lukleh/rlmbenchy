@@ -30,62 +30,117 @@ Naming convention:
 
 Profile schema:
 
-- `[lm].api_base` and `[lm].model` select the provider endpoint and model ID.
-- `[lm].transport` is optional. Use `chatgpt_responses` when a profile should
-  force the `ChatGPTResponsesEngine` transport instead of relying on API-base
-  autodetection. Omit it or set `auto` to keep the existing heuristics.
+- `[lm].model` and `[lm].api_base` select the model and the endpoint.
 - `[lm].api_key` or `[lm].api_key_env` are optional for providers that need an
   explicit API key.
-- `[lm.request]` contains provider request kwargs passed through to DSPy/LiteLLM.
+- A ChatGPT subscription profile (`model = "openai-codex:..."`) has a model
+  and nothing else under `[lm]`: `api_base`, `api_key` and `api_key_env` are
+  refused when the profile is loaded.
+- `[lm.request]` holds the request settings, in DSPy's vocabulary. They are
+  passed to `dspy.LM` as written.
+- Any other key or table under `[lm]` is refused when the profile is loaded,
+  by name.
 
 Sub-model routing belongs in run configs (`sub_lm_profile = "..."` or an
 inline `[sub_lm]` block), not inside the LM profile itself.
 
-How `[lm.request]` settings reach the provider:
+Where a profile's requests go:
 
-- Settings are sent as written, with the exceptions below.
-  `tests/test_lm_profile_wire_requests.py` builds every bundled profile and
-  checks the request body offline.
-- A `reasoning` table is the provider's own request field (OpenRouter's
-  `{ enabled = true }`, `{ effort = "high" }`, `{ max_tokens = 2000 }`, ...)
-  and is sent unchanged. Use `reasoning_effort` for the LiteLLM effort
-  setting; LiteLLM refuses it for a model it does not list as
-  reasoning-capable. This holds for a profile on LiteLLM's
-  OpenAI-compatible routes (OpenRouter, NVIDIA NIM, a local server,
-  OpenAI); the `anthropic/` and `gemini/` routes do not carry the table
-  that way. For code that calls the built LM itself: `reasoning=` passed
-  to one call is DSPy's effort setting, not this table, and `extra_body=`
-  passed to one call replaces the table.
-- `max_tokens` is sent as `max_completion_tokens` on the `openrouter/` and
-  `openai/` routes (DSPy 3.5), and as `max_tokens` to NVIDIA NIM. A local
-  OpenAI-compatible server must accept the new name: recent llama.cpp
-  builds do, older ones read only `max_tokens` and would ignore the limit.
-  A profile that writes `max_completion_tokens` gets the same request.
-  Write one of the two; two different values are refused.
-- An OpenAI reasoning model on the LiteLLM path (`o1`, `o3`, `o4`, `o5` and
-  every `gpt-5` name other than the `-chat` models; since DSPy 3.5 that
-  includes dotted names such as `gpt-5.5`) needs `temperature = 1.0`, which
-  is the default, and a token limit of at least 16000 or none. DSPy refuses
-  to build the LM for another temperature or a smaller limit (it lets a
-  zero through). The ChatGPT transport sends neither
-  setting and is not affected.
+- `openrouter/<vendor>/<model>` is a provider DSPy knows. `build_lm` hands
+  the model to `dspy.LM` as written.
+- Any other model with an `api_base` is the id of a model on an
+  OpenAI-compatible Chat Completions server (NVIDIA NIM, llama.cpp, vLLM,
+  ...). `build_lm` builds `dspy.LM("openai/<model as written>",
+  model_type="chat", api_base=...)`, and the server receives the model id
+  unchanged. A server that needs no key gets a placeholder one.
+- `openai-codex:<model>` is DSPy's route to the ChatGPT subscription
+  backend, described below. `build_lm` hands the model to DSPy as written,
+  without an `api_base` and without a key.
+- All three run on DSPy's native engine, named explicitly
+  (`engine="lm15"`). That engine has no fallback: a setting it cannot send
+  fails the call. LiteLLM is not a dependency of this package.
+- A profile without an `api_base` gets OpenRouter's, except a ChatGPT
+  subscription profile, which never gets one.
+
+`[lm.request]` settings:
+
+- `temperature`, `top_p`, `max_tokens`, `seed`.
+- `reasoning = { effort = "low" | "medium" | "high" | "xhigh" | "max" }` asks
+  for reasoning at that effort; `reasoning = { enabled = false }` turns it
+  off. OpenRouter receives it as its `reasoning` object (`{"effort": ...}`,
+  `{"enabled": false}`), any other server as `reasoning_effort` (off is
+  `"none"`). There is no bare "on": `{ enabled = true }` is read by DSPy as
+  effort `medium`, so write the effort.
 - `num_retries` sets how often DSPy repeats a call that failed with a rate
   limit, a timeout, a server error or a connection error. Without it the
   main model's call is sent once and such an error ends the task.
-- For a model that LiteLLM lists as reasoning-capable, DSPy adds
-  `reasoning_effort = "low"` to calls whose signature has a reasoning field,
-  unless the profile sets `reasoning_effort` itself. That holds next to a
-  `reasoning` table too. A table that turns reasoning off
-  (`enabled = false`, or `effort = "none"` or `"off"`) is the exception: no
-  effort is added, and the model writes its reasoning as a field.
-- `num_retries`, `timeout`, `cache` and `extra_headers` are acted on by DSPy
-  and LiteLLM, not sent to the provider, so the OpenRouter parameter check
-  skips them. It takes `max_tokens` and `max_completion_tokens` for one
-  setting.
-- Known gap: `provider` (OpenRouter routing preferences) is not sent.
-  `dspy.LM` takes `provider` as an argument of its own, so the value never
-  reaches the request body, and OpenRouter applies its default routing. This
-  predates DSPy 3.5.
+- `max_tokens` reaches OpenRouter as `max_tokens` and any other server as
+  `max_completion_tokens`. A local server must read the new name: recent
+  llama.cpp builds do, older ones would ignore the limit.
+- A setting DSPy does not know fails the first call with an error that names
+  it (`LMUnsupportedFeatureError`). That covers the provider-specific
+  settings earlier profiles carried: `include_reasoning`,
+  `chat_template_kwargs`, `reasoning_format`, `usage`, `extra_body`,
+  `extra_headers`, and the `instructions` and `text` settings of the
+  earlier ChatGPT profiles. DSPy's error suggests its LiteLLM engine for
+  such a setting; this project does not install it.
+- `reasoning_effort = "high"` is an older DSPy spelling of
+  `reasoning = { effort = "high" }` and is still taken. The bundled
+  profiles use the table.
+- `provider`, `engine`, `async_engine`, `model`, `model_type` and `cache`
+  are refused when the LM is built. They are arguments of `dspy.LM` itself,
+  which would take them without sending anything; `provider` in particular
+  is not OpenRouter's routing preference, and `cache` would turn on DSPy's
+  response cache, which runs are always made without.
+- `top_k` is the one known setting that is neither sent nor refused: the
+  Chat Completions wire has no such field, so DSPy drops it and records the
+  fact. The run log lists it under `adaptations` of the `llm.response`
+  event.
+- A model id that reads like an OpenAI reasoning model (`o1`, `o3`, `o4`,
+  `o5`, `gpt-5` other than the `-chat` models) needs `temperature = 1.0`,
+  which is the default, and a token limit of at least 16000 or none. DSPy
+  refuses to build the LM otherwise.
+
+`tests/test_lm_profile_wire_requests.py` builds every bundled profile and
+pins the URL and the complete request body offline.
+
+What changed when the profiles moved to plain DSPy, and what it means for
+comparing runs:
+
+- The reasoning of a step is always the `reasoning` field the model writes
+  in its answer. The prompt asks every model for it. Before, DSPy removed the
+  field for models LiteLLM listed as reasoning-capable (`gpt-oss-20b`,
+  `gpt-oss-120b`, `qwen3.5-27b`, `qwen3.5-35b-a3b` on OpenRouter) and used
+  the provider's hidden reasoning as the reasoning of the step. Results of
+  those four profiles are not comparable with earlier runs. The provider's
+  own reasoning is still logged (`response_message.reasoning_content`).
+- `top_k` is no longer sent (Gemma had 65, Qwen 20).
+- Reasoning is asked for with an explicit effort. The Gemma and Qwen
+  profiles had `reasoning = { enabled = true }` and now have
+  `{ effort = "medium" }`; the `gpt-oss` profiles had
+  `reasoning_effort = "high"` plus `include_reasoning = true` and now have
+  `{ effort = "high" }`.
+- The NVIDIA profile no longer sends
+  `chat_template_kwargs = { enable_thinking = true, force_nonempty_content = true }`,
+  and the local profile no longer sends `reasoning_format = "deepseek"`.
+  Whether those models think, and where the thoughts appear, is the
+  server's default now.
+- OpenRouter routing preferences (`provider = { sort = "price" }`) are gone
+  from the profiles. They were never sent.
+- In `json` adapter mode no `response_format` is sent. DSPy knows none of
+  these models as taking one, so the JSON shape is asked for in the prompt
+  only.
+- The cost of a call is the one the provider reports (OpenRouter's
+  `usage.cost`). There is no price-list estimate any more: a call to a
+  provider that reports none has no cost in the log.
+- The OpenRouter supported-parameter check (`[lm.supported_params]`) is
+  gone, with its network request at run start.
+- The run log lists request options under DSPy's names, the same for every
+  provider. See `docs/LOGS.md`.
+- The ChatGPT profiles run on DSPy's own `openai-codex` route. DSPy now
+  refreshes and rewrites the Codex login, requests a reasoning summary, and
+  sends its own originator and default instructions; `$CODEX_HOME` and a
+  supplied key no longer count. Details are in the ChatGPT section below.
 
 Live profile tests:
 
@@ -93,7 +148,7 @@ Live profile tests:
   `tests/test_lm_profile_all_live.py`.
 - Every bundled profile also has a profile-specific
   `tests/test_lm_profile_*.py` module that pins its endpoint, model ID,
-  request defaults, and auth/transport expectations. The all-profile test
+  request defaults, and auth expectations. The all-profile test
   includes an offline guard so new profiles must add a specific test file too.
 - Normal test runs exclude these endpoint calls. To run the real smoke for
   every profile, use
@@ -108,11 +163,12 @@ Live profile tests:
   prompt, and a truncated response preview.
 - The generic smoke disables client retries, uses a small output budget, and
   wraps each provider call in a hard timeout so a slow endpoint fails instead
-  of leaving the run looking stuck.
+  of leaving the run looking stuck. ChatGPT profiles run without the output
+  budget: their route takes no token limit.
 - Set `OPENROUTER_API_KEY` for OpenRouter profiles and `NVIDIA_API_KEY` for
-  NVIDIA NIM profiles. ChatGPT profiles read file-backed Codex auth from
-  `~/.codex/auth.json` (or `$CODEX_HOME/auth.json`); local profiles require
-  their configured loopback server to be running.
+  NVIDIA NIM profiles. For ChatGPT profiles DSPy reads the Codex login in
+  `~/.codex/auth.json`, and may rewrite it (see below); local profiles
+  require their configured loopback server to be running.
 - Missing auth or an unavailable loopback endpoint skips only the affected
   profile. Provider/API failures after auth is available fail the test.
 
@@ -130,91 +186,70 @@ ChatGPT/Codex via your ChatGPT subscription:
 - The `gpt-5.5` and `gpt-5.6` profiles are gone: the ChatGPT backend has
   stopped serving `gpt-5.5` to a subscription account and is retiring
   `gpt-5.6`.
-- These target `https://chatgpt.com/backend-api/codex` and the runtime now
-  translates requests onto the subscription-backed `responses` transport.
-- The bundled ChatGPT profiles set `transport = "chatgpt_responses"` explicitly
-  so the runtime does not have to infer that wrapper choice.
-- The bundled profiles intentionally set only `reasoning.effort` under
-  `[lm.request]`. A reasoning summary is requested only when a profile also
-  sets `reasoning.summary`, or a call names one. No other key of the `reasoning` table is sent,
-  a table without `effort` is sent with `medium`, and an effort outside
-  DSPy's list (`off` or `none`, `minimal`, `low`, `medium`, `high`, `xhigh`,
-  `max`) fails the first call.
-- The run seed is not sent. LiteLLM leaves `seed` out of Responses
-  requests, as it did before DSPy 3.5.
-- That transport ignores normal sampling/token-limit knobs such as
-  `temperature`, `top_p`, and `max_tokens`; `rlmbenchy` strips them if they are
-  added manually instead of forwarding unsupported parameters.
-- Some other settings are refused: connection settings (`headers`,
-  `api_version`, `organization`, `extra_query`) when the LM is built, and
-  reasoning switches of other servers (`chat_template_kwargs`,
-  `reasoning_format`, `thinking`) on the first call. Any further key apart
-  from `reasoning`, `text` and `instructions` (`top_k`, `stop`,
-  `response_format`, `extra_body`, ...) is dropped without an error, as
-  before DSPy 3.5. `reasoning_effort` sets the effort like
-  `reasoning.effort`.
-  A reasoning `summary` of `concise` or `detailed` passed to a single call
-  is sent in place of the profile's. `auto` passed to a call is not told
-  apart from the one DSPy adds by itself, and the profile's is sent.
-- This is an experimental compatibility transport, not a stable OpenAI
-  Platform API. It calls the Codex Responses backend directly and may need
-  updates when that backend changes.
-- Requests identify their originator as `rlmbenchy`.
-- Normal benchmark runs read a current ChatGPT access token from file-backed
-  Codex auth at `~/.codex/auth.json` (or `$CODEX_HOME/auth.json`).
-- rlmbenchy treats that credential file as read-only: it never refreshes tokens
-  or rewrites the file. If the token is missing or expired, run
-  `codex login -c cli_auth_credentials_store=file` and retry.
-- Codex credentials stored only in an operating-system keyring are not
-  available to this transport.
-- File-backed Codex authentication stores sensitive tokens in plaintext;
-  protect `auth.json` like a password.
-- A value supplied through `api_key` or `api_key_env` for this transport must
-  be a ChatGPT/Codex OAuth access token, not an OpenAI Platform API key.
-- The official Codex websocket base `https://chatgpt.com/backend-api` still
-  is intentionally rejected by `rlmbenchy`; use
-  `https://chatgpt.com/backend-api/codex` instead.
+- The profiles are `model = "openai-codex:gpt-6.2-sol"` plus
+  `reasoning = { effort = ... }`, and go to DSPy's built-in `openai-codex`
+  route as written. There is no rlmbenchy transport, engine or credential
+  code behind them any more. DSPy marks the route experimental, and it is
+  not a stable OpenAI Platform API: the backend may change without notice.
+- Requests go to `https://chatgpt.com/backend-api/codex/responses`, the one
+  address the route has. An `api_base` for an `openai-codex:` model is
+  refused: when the profile is loaded, when the LM is built, and on a call.
+  DSPy would send the subscription token to whatever address it is given.
+  The loader's default `api_base` is never applied to such a profile.
+- Credentials: DSPy reads the Codex login in `~/.codex/auth.json` itself.
+  When the access token is within five minutes of expiry, DSPy refreshes it
+  with the stored refresh token and rewrites that file. For the refresh it
+  takes a lock under `~/.cache/lm15/locks` (`$XDG_CACHE_HOME` or
+  `$LM15_LOCK_DIR` move it). Earlier versions of rlmbenchy only read the
+  file and never refreshed or rewrote it; that no longer holds.
+- `$CODEX_HOME` is ignored: the login is read from `~/.codex/auth.json`
+  only. A key is ignored by DSPy too, so `api_key` and `api_key_env` are
+  refused for these profiles.
+- Create the login with `codex login -c cli_auth_credentials_store=file`.
+  A login stored only in an operating-system keyring is not available.
+  The file holds sensitive tokens in plaintext; protect it like a password.
+- What DSPy sends: the model, the `reasoning` object, `stream: true` and
+  `store: false`. DSPy adds `summary: "auto"` to the reasoning object, so a
+  reasoning summary is always requested; `reasoning.summary` in a profile
+  names another one. The system prompt of a step goes out as
+  `instructions`; a plain prompt call gets DSPy's default instructions.
+  Requests identify their originator as `lm15`. In `json` adapter mode DSPy
+  also asks for a JSON object (`text.format`).
+- The run seed is not sent: the Responses wire has no field for it. DSPy
+  records that, and the run log lists it under `adaptations` of each
+  `llm.response` (`config.seed` / `dropped`).
+- `max_tokens` is refused on the first call, by name: the backend has no
+  output cap and DSPy does not drop one silently. `temperature` and `top_p`
+  are sent as written, and the backend has rejected them, so leave them
+  out. No default temperature is filled in for these profiles.
+- A response that ends in `response.failed` is a failed call. DSPy 3.5.0
+  returns such a stream as an answer with no text and no usage record, so
+  `build_lm` returns a thin `dspy.LM` subclass (`SubscriptionLM`) that
+  raises `dspy.LMProviderError` for a response without usage. The run log
+  shows an `llm.error`, and the task stops with that error instead of
+  counting a parse failure. The reason the backend gave is not available.
+- No cost is logged: a subscription call has no price.
+- A user profile written for the earlier transport
+  (`api_base = "https://chatgpt.com/backend-api/codex"`,
+  `model = "chatgpt/..."`, `transport = "chatgpt_responses"`) no longer
+  loads: `transport` is an unknown `[lm]` setting. Copy a bundled profile.
 
-OpenRouter `gpt-oss-20b` with reasoning (`_high`):
+OpenRouter `gpt-oss-20b` and `gpt-oss-120b` (`_high`):
 
-- Profile: `model-openrouter-openai-gpt-oss-20b_high.toml`.
-- `reasoning_effort = "high"` — OpenRouter / LiteLLM reasoning budget hint.
-  OpenAI-style levels allocate a fraction of the output-token budget to
-  reasoning: `xhigh` (95%), `high` (80%), `medium` (50%), `low` (20%),
-  `minimal` (10%), `none` (disabled). Empirically on the test prompt
-  (4x10 domino tiling): `low` → ~300-char reasoning channel, `medium`
-  → ~11k, `high` → 10k–55k (wide variance because `temperature = 1.0`).
-- `include_reasoning = true` — legacy OpenRouter alias for `reasoning: {}`
-  (enable reasoning with defaults). Empirically this flag is **not
-  redundant** with `reasoning_effort`: setting just `reasoning_effort = "high"`
-  alone sometimes yields 0 chars of reasoning and sometimes 50k+, whereas
-  adding `include_reasoning = true` reliably populates the channel.
-  `include_reasoning = false` (equivalent to `reasoning: { exclude: true }`)
-  reliably suppresses the channel to 0 chars.
-- `provider = { sort = "price" }` — meant to route the request to the
-  cheapest available upstream for this model. It is currently not sent; see
-  the known gap above.
-- `supported_params.ignore = ["provider"]` — OpenRouter's model-parameter
-  metadata does not list the top-level routing `provider` field, which would
-  otherwise trigger an unsupported-parameter warning at request-validation
-  time. The ignore list silences the warning for that single key; other
-  unsupported parameters are still flagged.
-- Why `reasoning_format` is *not* on this profile: it is a llama.cpp
-  server-only per-request parameter (see the cross-engine section below).
-  OpenRouter does not document it, vLLM and SGLang backends do not read it,
-  and empirically it had no detectable effect when we A/B-tested it against
-  OpenRouter. Keeping it on the profile would only grow the
-  `supported_params.ignore` list without delivering measurable behavior.
-- Tests: `tests/test_lm_profile_gpt_oss_20b_high.py` (profile
-  drift guard + single live call), `tests/test_openrouter_reasoning_flags.py`
-  (live, parameterized characterization of each flag on OpenRouter).
-- Sources for the claims above: OpenRouter reasoning-tokens guide
-  (https://openrouter.ai/docs/guides/best-practices/reasoning-tokens),
-  llama.cpp CLI help and server-task code cited above; vLLM
-  `vllm/reasoning/__init__.py` and SGLang `python/sglang/srt/server_args.py`
-  confirm those engines use `--reasoning-parser` (not per-request).
+- Profiles: `model-openrouter-openai-gpt-oss-20b_high.toml`,
+  `model-openrouter-openai-gpt-oss-120b_high.toml`.
+- `reasoning = { effort = "high" }`. OpenRouter's effort levels allocate a
+  fraction of the output-token budget to reasoning: `xhigh` (95%), `high`
+  (80%), `medium` (50%), `low` (20%), `minimal` (10%).
+- Sampling follows OpenAI's recommendation for gpt-oss
+  (`temperature = 1.0`, `top_p = 1.0`).
+- Tests: `tests/test_lm_profile_gpt_oss_20b_high.py` (profile drift guard +
+  single live call), `tests/test_openrouter_reasoning_flags.py` (live: the
+  returned reasoning grows with the effort).
+- Source: OpenRouter reasoning-tokens guide
+  (https://openrouter.ai/docs/guides/best-practices/reasoning-tokens).
 
-OpenRouter Gemma 4 and Qwen 3 / 3.5 `_thinking` profiles:
+OpenRouter Gemma 4 and Qwen 3 / 3.5 profiles:
 
 - Profiles:
   - `model-openrouter-google-gemma-4-31b_thinking.toml` (dense 31B)
@@ -222,38 +257,21 @@ OpenRouter Gemma 4 and Qwen 3 / 3.5 `_thinking` profiles:
   - `model-openrouter-qwen-qwen3-14b.toml`
   - `model-openrouter-qwen-qwen3.5-27b_thinking.toml`
   - `model-openrouter-qwen-qwen3.5-35b-a3b_thinking.toml`
-- `reasoning = { enabled = true }` — OpenRouter's canonical structured form
-  for turning on reasoning. None of these models advertise `reasoning_effort`
-  in their `supported_parameters` metadata, so there is no effort-level
-  knob to set; the flag is binary on/off. Empirically every profile
-  surfaced a non-empty reasoning channel on the 4x10 domino-tiling test
-  (Gemma 4 31B ~18k chars, Gemma 4 26B-a4b ~24k, Qwen 3-14B ~58k,
-  Qwen 3.5-27B ~35k, Qwen 3.5-35B-a3b truncated at ~269k).
+- `reasoning = { effort = "medium" }` turns reasoning on. OpenRouter does
+  not list effort levels for these models, so `medium` stands for "on"; the
+  live test checks that reasoning comes back.
 - Output surfacing: Gemma 4 emits reasoning inside
   `<|channel>thought\n…<channel|>` tags; Qwen 3 / 3.5 emit
-  `<think>…</think>` tags. OpenRouter parses both and populates
-  `message.reasoning`. DSPy takes that as the reasoning of a step for the
-  models LiteLLM lists as reasoning-capable; for the others see "Known
-  gaps" below.
+  `<think>…</think>` tags. OpenRouter parses both into `message.reasoning`,
+  which the run log keeps as `response_message.reasoning_content`.
 - Sampling: Gemma follows Google's Gemma 4 Best Practices
-  (`temperature = 1.0`, `top_p = 0.95`, `top_k = 65`). Qwen follows
-  Qwen's thinking-mode recipe (`temperature = 0.6`, `top_p = 0.95`,
-  `top_k = 20`).
-- `provider = { sort = "price" }` + `supported_params.ignore = ["provider"]`
-  on every profile: OpenRouter's model metadata does not list the top-level
-  routing `provider` field, so the ignore list silences the
-  unsupported-parameter warning for that one key.
+  (`temperature = 1.0`, `top_p = 0.95`). Qwen follows Qwen's thinking-mode
+  recipe (`temperature = 0.6`, `top_p = 0.95`). Both recipes also name a
+  `top_k`, which cannot be sent.
 - Caveat for `qwen3.5-35b-a3b`: at the default thinking budget this model
   can emit hundreds of thousands of characters of reasoning before
-  answering. On the domino-tiling prompt the upstream provider truncated
-  the response; DSPy surfaced a `max_tokens=None` truncation warning. For
-  production workloads with this profile, consider pinning `max_tokens`
-  to a reasonable budget or using a shorter prompt.
-- `chat_template_kwargs.enable_thinking` is not used here: Qwen 3.5
-  defaults to thinking-enabled on OpenRouter, and OpenRouter's
-  `supported_parameters` metadata does not advertise `chat_template_kwargs`
-  for these models, so the canonical `reasoning` block is the reliable
-  switch.
+  answering. For production workloads with this profile, consider setting
+  `max_tokens` to a reasonable budget or using a shorter prompt.
 - Tests: `tests/test_lm_profile_gemma_qwen_reasoning.py` (parameterized
   live call across all five profiles, gated on `live_llm`).
 
@@ -267,140 +285,41 @@ NVIDIA NIM Nemotron 3.5 Super VL:
   `~/.secrets`, export it there.
 - Sampling is carried over from the Nemotron 3 Super profile:
   `temperature = 1.0` and `top_p = 0.95`.
-- `chat_template_kwargs = { enable_thinking = true, force_nonempty_content = true }`
-  keeps the model's reasoning mode enabled while still forcing a normal content
-  channel for agent/coding workloads.
+- The profile has no reasoning setting. The model's thinking switch is a
+  chat-template argument, which DSPy cannot send.
 - Tests: `tests/test_lm_profile_nvidia_nemotron_3_5_super_vl_120b_a12b.py`
   (static drift checks + optional live smoke).
 
-Reasoning parsing across inference engines:
+Local llama.cpp `gpt-oss-20b`:
 
-For a model LiteLLM lists as reasoning-capable, DSPy reads the reasoning of
-a step from a separate reasoning field on the response —
-`message.reasoning_content` on raw OpenAI-compatible responses, or
-`message.reasoning` on OpenRouter's normalized schema. For any other model
-the prompt asks for a `reasoning` field, and since DSPy 3.5 the reasoning of
-the step is what the model writes there; the provider's field stays in the
-run log (`provider_response`) and is not used. In both cases, if the server
-does not parse `<think>…</think>` tags out of the content, the reasoning
-stays inline and DSPy may assign it to a non-reasoning output field. Each
-engine exposes a different mechanism for that parsing:
+- Profile: `model-local-gpt-oss-20b.toml`, for a server on
+  `http://127.0.0.1:8001/v1`.
+- The server decides how reasoning is returned (`--reasoning-format` at
+  startup). If it leaves `<think>…</think>` tags in the content, DSPy may
+  assign that text to an output field.
 
-- **llama.cpp** — request-level field `reasoning_format` (also settable at
-  server startup via `--reasoning-format`). Values: `none`, `auto`,
-  `deepseek`, `deepseek-legacy`. See `common/arg.cpp:3009` and
-  `tools/server/server-task.cpp:341`. `deepseek` writes thoughts to
-  `message.reasoning_content`; `deepseek-legacy` additionally keeps the
-  `<think>` tags in `message.content`.
-- **vLLM** — server-startup flag `--reasoning-parser` only. Choices are
-  model-family parser names (`deepseek_r1`, `deepseek_v3`, `openai_gptoss`,
-  `qwen3`, `ernie45`, `glm45`, `hunyuan`, …); the registry lives in
-  `vllm/reasoning/__init__.py`. The request body does **not** accept
-  `reasoning_format` or any equivalent per-call override.
-- **SGLang** — server-startup flag `--reasoning-parser` only. Choices are
-  detector names (`DeepSeekR1`, `Kimi`, `Qwen3`, …); see
-  `python/sglang/srt/server_args.py:3594`. Same story as vLLM: no
-  per-request override.
-- **TensorRT-LLM** — no dedicated reasoning-parser flag found in the tree;
-  any client consuming it needs to parse thinking tags itself.
+Model metadata:
 
-OpenRouter is a routing layer, not an engine. It normalizes upstream
-reasoning into `choices[i].message.reasoning` when a provider returns one,
-regardless of request-body flags. We intentionally do **not** set
-`reasoning_format` on OpenRouter profiles: vLLM and SGLang upstreams do not
-read it, and when routed to a llama.cpp-backed upstream, OpenRouter
-normalizes the resulting `message.reasoning_content` into its own
-`message.reasoning` surface anyway — so the flag has no observable effect
-through OpenRouter and would only expand the `supported_params.ignore` list
-for no gain.
+DSPy reads what a model supports from a metadata file. It would fetch the
+current one from GitHub `main` on first use, so an answer could change
+without a version bump. `LITELLM_LOCAL_MODEL_COST_MAP=True` makes DSPy use
+the snapshot in its installed wheel and fetch nothing. Two hooks set the
+variable before DSPy is imported, both with `os.environ.setdefault`, so an
+explicit value in the shell still wins:
 
-Model metadata — the version pin does not pin the answer:
+- `rlmbenchy/_model_metadata.py`, imported at the top of
+  `rlmbenchy/__init__.py` (covers CLI and library imports).
+- Repo-root `conftest.py` (covers `pytest` runs).
 
-`dspy.Reasoning.adapt_to_native_lm_feature` gates native-reasoning
-signature rewriting on `lm.supports_reasoning`. `build_lm` names DSPy's
-LiteLLM engine for every stock profile, and on that engine the property
-delegates to LiteLLM's `supports_reasoning(model)`. That value reads from
-`litellm.model_cost`, which LiteLLM builds at import time from a JSON file
-it fetches live from GitHub `main`:
+`tests/test_model_metadata_offline.py` checks, in a fresh process with every
+socket refused, that importing `rlmbenchy` sets the variable and that an LM
+can then be built and asked about its capabilities. The same file checks
+that neither LiteLLM nor the OpenAI SDK is installed.
 
-    https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json
+Nothing in a run depends on that metadata today. The step prompt asks every
+model for a `reasoning` field (it is a plain text field, not
+`dspy.Reasoning`), and DSPy lists none of the bundled OpenRouter, NVIDIA or
+local models as taking a response schema.
 
-If the fetch fails or `LITELLM_LOCAL_MODEL_COST_MAP=True` is set, LiteLLM
-uses the `model_prices_and_context_window_backup.json` bundled in its
-installed wheel. DSPy ships a snapshot of the same file
-(`dspy/clients/model_metadata/`), with the same fetch and the same
-environment variable, but reads it only for its native engine, which this
-repo does not use.
-
-Consequences worth knowing before you debug "why did reasoning suddenly
-start/stop working":
-
-- Pinning `litellm` in `uv.lock` does **not** pin `supports_reasoning` on
-  its own. Two machines on identical locks can disagree if GitHub `main`
-  drifted between their process starts.
-- A `litellm` bump or a `litellm.register_model(...)` call can change the
-  answer. A `dspy` bump alone cannot, as long as `build_lm` keeps
-  `engine="litellm"`.
-- We previously kept a local model allowlist because certain models
-  returned `False`. The allowlist was removed in commit `d48ebe9` ("Drop
-  reasoning allowlist: migrate profiles to reasoning_effort") — but the
-  trigger was not a library release, it was the GitHub-`main` JSON silently
-  gaining `"supports_reasoning": true` entries. Do not re-investigate this:
-  the library version never moved.
-
-How this repo handles it (current state):
-
-1. `dspy` and `litellm` are pinned in `pyproject.toml`. The JSON bundled
-   with the pinned LiteLLM lists the four models previously in the
-   allowlist (`openrouter/openai/gpt-oss-20b`, `…/gpt-oss-120b`,
-   `openrouter/qwen/qwen3.5-27b`, `…/qwen3.5-35b-a3b`) with
-   `"supports_reasoning": true`.
-2. `LITELLM_LOCAL_MODEL_COST_MAP=True` is set before LiteLLM or DSPy is
-   imported by two bootstrap hooks:
-   - `rlmbenchy/_litellm_bootstrap.py`, imported at the top of
-     `rlmbenchy/__init__.py` (covers CLI and library imports).
-   - Repo-root `conftest.py` (covers `pytest` runs).
-   Both use `os.environ.setdefault`, so an explicit override at the shell
-   still wins.
-3. `tests/test_litellm_model_cost_offline.py` asserts the env var is on and
-   pins LiteLLM's answer for those models, and `tests/test_rlm_runtime.py`
-   pins `build_lm(...).supports_reasoning is True` for the same four
-   through DSPy. If a future `dspy` or `litellm` bump regresses either,
-   these tests fail before the change lands.
-4. `rlmbenchy/_litellm_bootstrap.py` overlays `gpt-5.5` and `gpt-6.2-sol`
-   into LiteLLM's pinned local model map because the pinned LiteLLM data predates those models. This keeps LiteLLM's provider
-   routing and native streaming detection deterministic. The ChatGPT
-   transport does not take its capabilities from the map: it is a custom
-   DSPy engine (`ChatGPTResponsesEngine`) that declares its own.
-
-Known gaps (models reasoning-enabled in the profile but **not** marked
-reasoning-capable in the JSON bundled with the pinned LiteLLM, so
-`supports_reasoning` returns `False` under
-`LITELLM_LOCAL_MODEL_COST_MAP=True`):
-
-- `openrouter/google/gemma-4-31b-it`
-- `openrouter/google/gemma-4-26b-a4b-it`
-- `openrouter/qwen/qwen3-14b`
-
-Effect: DSPy keeps an explicit `reasoning` output field in the prompt for
-these three profiles instead of deleting it. The model still emits
-reasoning via the profile's `reasoning = { enabled = true }` setting — the
-behavior is just slightly less optimal than for the bundled models.
-Since DSPy 3.5 the reasoning of a step is the text the model wrote in that
-field. The provider-side reasoning is logged but no longer enters the step
-history; DSPy 3.2.1 used it whenever one came back. The same holds for the
-local profile and the NVIDIA profile, whose models LiteLLM does not list
-either.
-
-Fix options, in order of preference:
-
-1. Wait for (or contribute) these entries upstream and bump `litellm`.
-   Extend the parametrize lists in `tests/test_litellm_model_cost_offline.py`
-   and `tests/test_rlm_runtime.py` at the same time so the fix is pinned.
-2. Register the three models from the bootstrap overlay
-   (`litellm.register_model`), and extend the same two tests.
-
-Do **not** reintroduce a local model allowlist or a patch on
-`dspy.Reasoning` — that is the historical wrong abstraction. The ChatGPT
-Responses transport keeps its explicit `reasoning` field by declaring
-`supports_reasoning = False` on its engine.
+LiteLLM is not installed. The variable keeps its LiteLLM name because DSPy
+reads it under that name.

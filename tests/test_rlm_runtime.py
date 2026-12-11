@@ -317,7 +317,9 @@ def test_action_signature_uses_variables_info_pattern() -> None:
     assert our_sig.input_fields["variables_info"].annotation is str
     assert our_sig.input_fields["repl_history"].annotation is REPLHistory
     assert our_sig.input_fields["iteration"].annotation is str
-    assert our_sig.output_fields["reasoning"].annotation is dspy.Reasoning
+    # A plain text field: every model is asked to write its reasoning, and
+    # DSPy never swaps the field for a provider's native reasoning.
+    assert our_sig.output_fields["reasoning"].annotation is str
     assert our_sig.output_fields["code"].annotation is str
 
     # DSPy's official RLM also uses variables_info; it carries the REPL
@@ -1365,26 +1367,6 @@ def test_forward_recovers_from_invalid_fenced_code_block() -> None:
     assert result.answer == "ok"
     assert len(interpreter.calls) == 1
     assert _telemetry(rlm).final_outputs == _answer_outputs("ok")
-
-
-@pytest.mark.parametrize(
-    "model",
-    [
-        "openrouter/openai/gpt-oss-20b",
-        "openrouter/openai/gpt-oss-120b",
-        "openrouter/qwen/qwen3.5-27b",
-        "openrouter/qwen/qwen3.5-35b-a3b",
-    ],
-)
-def test_built_lm_reports_reasoning_models_as_reasoning_capable(model: str) -> None:
-    """These profiles rely on DSPy's native reasoning path. DSPy's LiteLLM
-    engine decides that from LiteLLM's pinned model map; if a model drops out
-    of it, the profile silently stops emitting native reasoning. Guard it
-    here."""
-
-    lm = build_lm(api_base="https://openrouter.ai/api/v1", model=model, api_key="")
-
-    assert lm.supports_reasoning is True
 
 
 def test_repl_worker_reports_parse_error_for_invalid_json() -> None:

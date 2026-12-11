@@ -20,11 +20,10 @@ classifiers = [
     "Programming Language :: Python :: 3.13",
 ]
 dependencies = [
-    "dspy[litellm]==3.5.0",
+    "dspy==3.5.0",
     "python-dotenv>=1.0.1",
     "rich>=13.9.0",
     "datasets>=3.0.0",
-    "litellm==1.100.4",
 ]
 
 [project.urls]
@@ -62,12 +61,6 @@ addopts = "-m 'not live_llm'"
 testpaths = ["tests"]
 markers = [
     "live_llm: hits real LLM endpoints (OpenRouter, ChatGPT, etc.) and real REPL runtime. COSTS REAL MONEY. Excluded by default; opt in with `pytest -m live_llm`.",
-]
-filterwarnings = [
-    # LiteLLM emits this from its service logger after successful sync
-    # calls when no asyncio loop is registered. It is dependency-owned noise,
-    # and live profile output is more useful without a warning footer per call.
-    "ignore:There is no current event loop:DeprecationWarning:litellm\\._service_logger",
 ]
 
 [tool.vulture]

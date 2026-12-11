@@ -56,6 +56,59 @@ def test_load_lm_profile_returns_lm_profile(tmp_path: Path) -> None:
     assert profile.request_kwargs["temperature"] == 0.3
 
 
+def _write_profile(tmp_path: Path, body: str) -> Path:
+    profile_path = tmp_path / "profile.toml"
+    profile_path.write_text(
+        '[lm]\nmodel = "openrouter/openai/gpt-oss-20b"\n' + body, encoding="utf-8"
+    )
+    return profile_path
+
+
+def test_load_lm_profile_passes_request_settings_as_written(tmp_path: Path) -> None:
+    profile = load_lm_profile(
+        _write_profile(
+            tmp_path,
+            "[lm.request]\n"
+            "top_p = 0.9\n"
+            "max_tokens = 2000\n"
+            "seed = 3\n"
+            'reasoning = { effort = "xhigh" }\n'
+            "num_retries = 2\n",
+        )
+    )
+
+    assert profile.api_base == "https://openrouter.ai/api/v1"
+    assert profile.request_kwargs == {
+        # The profile loader's default.
+        "temperature": 1.0,
+        "top_p": 0.9,
+        "max_tokens": 2000,
+        "seed": 3,
+        "reasoning": {"effort": "xhigh"},
+        "num_retries": 2,
+    }
+
+
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [
+        ('[lm.supported_params]\nmode = "off"\n', r"Unknown \[lm\].*supported_params"),
+        ('provider = "openrouter"\n', r"Unknown \[lm\].*provider"),
+        ('transport = "chatgpt_responses"\n', r"Unknown \[lm\].*transport"),
+        ('[lm.request]\ntemperature = "hot"\n', "lm.request.temperature"),
+        ("[lm.request]\nmax_tokens = 0\n", "lm.request.max_tokens must be > 0"),
+        ("[lm.request]\nmax_tokens = 1.5\n", "lm.request.max_tokens"),
+        ('[lm.request]\nreasoning = "high"\n', "lm.request.reasoning must be a table"),
+        ("[lm.request]\nreasoning = true\n", "lm.request.reasoning must be a table"),
+    ],
+)
+def test_load_lm_profile_names_the_setting_it_refuses(
+    tmp_path: Path, body: str, message: str
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        load_lm_profile(_write_profile(tmp_path, body))
+
+
 def test_load_bench_run_config_with_inline_lm(tmp_path: Path) -> None:
     config_path = tmp_path / "run.toml"
     config_path.write_text(
@@ -99,11 +152,7 @@ def test_load_bench_run_config_with_referenced_lm_profile(tmp_path: Path) -> Non
     )
     sub_profile_path = tmp_path / "sub.toml"
     sub_profile_path.write_text(
-        (
-            "[lm]\n"
-            'api_base = "https://chatgpt.com/backend-api/codex"\n'
-            'model = "chatgpt/gpt-6.2-sol"\n'
-        ),
+        ('[lm]\nmodel = "openai-codex:gpt-6.2-sol"\n'),
         encoding="utf-8",
     )
     config_path = tmp_path / "run.toml"
@@ -126,7 +175,9 @@ def test_load_bench_run_config_with_referenced_lm_profile(tmp_path: Path) -> Non
     assert config.workload.task_limit == 2
     assert config.lm.model == "openrouter/openai/gpt-oss-20b"
     assert config.sub_lm is not None
-    assert config.sub_lm.model == "chatgpt/gpt-6.2-sol"
+    assert config.sub_lm.model == "openai-codex:gpt-6.2-sol"
+    # No default address for the ChatGPT subscription route.
+    assert config.sub_lm.api_base is None
     assert config.repl.backend == "local"
 
 
@@ -168,8 +219,7 @@ def test_load_bench_run_config_with_inline_main_and_inline_sub(
             'model = "openrouter/openai/gpt-oss-20b"\n'
             "\n"
             "[sub_lm]\n"
-            'api_base = "https://chatgpt.com/backend-api/codex"\n'
-            'model = "chatgpt/gpt-6.2-sol"\n'
+            'model = "openai-codex:gpt-6.2-sol"\n'
         ),
         encoding="utf-8",
     )
@@ -178,7 +228,9 @@ def test_load_bench_run_config_with_inline_main_and_inline_sub(
 
     assert config.lm.model == "openrouter/openai/gpt-oss-20b"
     assert config.sub_lm is not None
-    assert config.sub_lm.model == "chatgpt/gpt-6.2-sol"
+    assert config.sub_lm.model == "openai-codex:gpt-6.2-sol"
+    # No default address for the ChatGPT subscription route.
+    assert config.sub_lm.api_base is None
 
 
 def test_load_bench_run_config_with_inline_main_and_reference_sub(
@@ -186,11 +238,7 @@ def test_load_bench_run_config_with_inline_main_and_reference_sub(
 ) -> None:
     sub_profile_path = tmp_path / "sub.toml"
     sub_profile_path.write_text(
-        (
-            "[lm]\n"
-            'api_base = "https://chatgpt.com/backend-api/codex"\n'
-            'model = "chatgpt/gpt-6.2-sol"\n'
-        ),
+        ('[lm]\nmodel = "openai-codex:gpt-6.2-sol"\n'),
         encoding="utf-8",
     )
     config_path = tmp_path / "run.toml"
@@ -210,7 +258,9 @@ def test_load_bench_run_config_with_inline_main_and_reference_sub(
 
     assert config.lm.model == "openrouter/openai/gpt-oss-20b"
     assert config.sub_lm is not None
-    assert config.sub_lm.model == "chatgpt/gpt-6.2-sol"
+    assert config.sub_lm.model == "openai-codex:gpt-6.2-sol"
+    # No default address for the ChatGPT subscription route.
+    assert config.sub_lm.api_base is None
 
 
 def test_load_bench_run_config_with_reference_main_and_inline_sub(
@@ -232,8 +282,7 @@ def test_load_bench_run_config_with_reference_main_and_inline_sub(
             'lm_profile = "./main.toml"\n'
             "\n"
             "[sub_lm]\n"
-            'api_base = "https://chatgpt.com/backend-api/codex"\n'
-            'model = "chatgpt/gpt-6.2-sol"\n'
+            'model = "openai-codex:gpt-6.2-sol"\n'
         ),
         encoding="utf-8",
     )
@@ -242,7 +291,9 @@ def test_load_bench_run_config_with_reference_main_and_inline_sub(
 
     assert config.lm.model == "openrouter/openai/gpt-oss-20b"
     assert config.sub_lm is not None
-    assert config.sub_lm.model == "chatgpt/gpt-6.2-sol"
+    assert config.sub_lm.model == "openai-codex:gpt-6.2-sol"
+    # No default address for the ChatGPT subscription route.
+    assert config.sub_lm.api_base is None
 
 
 def test_load_bench_run_config_rejects_both_inline_and_reference_for_sub_lm(
@@ -287,8 +338,6 @@ def test_bench_run_config_has_sensible_defaults(tmp_path: Path) -> None:
         api_base="https://openrouter.ai/api/v1",
         model="openrouter/openai/gpt-oss-20b",
         request_kwargs={"temperature": 0.0},
-        supported_parameter_mode="off",
-        ignore_unsupported_parameters=frozenset(),
     )
     config = BenchRunConfig(
         log_dir=tmp_path / "logs",

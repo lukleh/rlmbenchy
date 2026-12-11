@@ -38,8 +38,6 @@ def test_run_workload_end_to_end_smoke(tmp_path, monkeypatch) -> None:
         api_base="https://openrouter.ai/api/v1",
         model="openrouter/openai/gpt-oss-20b",
         request_kwargs={},
-        supported_parameter_mode="off",
-        ignore_unsupported_parameters=frozenset(),
     )
     config = BenchRunConfig(
         log_dir=tmp_path / "logs",
@@ -141,8 +139,6 @@ def test_run_workload_uses_task_signature_override(tmp_path, monkeypatch) -> Non
             api_base="https://openrouter.ai/api/v1",
             model="openrouter/openai/gpt-oss-20b",
             request_kwargs={},
-            supported_parameter_mode="off",
-            ignore_unsupported_parameters=frozenset(),
         ),
     )
     bundle = WorkloadBundle(
@@ -211,15 +207,11 @@ def test_build_run_metadata_has_expected_shape() -> None:
         api_base="https://openrouter.ai/api/v1",
         model="openrouter/openai/gpt-oss-20b",
         request_kwargs={"temperature": 0.0},
-        supported_parameter_mode="off",
-        ignore_unsupported_parameters=frozenset({"temperature"}),
     )
     sub_lm = LMProfile(
-        api_base="https://chatgpt.com/backend-api/codex",
-        model="chatgpt/gpt-6.2-sol",
+        api_base=None,
+        model="openai-codex:gpt-6.2-sol",
         request_kwargs={},
-        supported_parameter_mode="off",
-        ignore_unsupported_parameters=frozenset(),
     )
     config = BenchRunConfig(
         log_dir=Path("/tmp/rlm-logs"),
@@ -262,8 +254,8 @@ def test_build_run_metadata_has_expected_shape() -> None:
     assert metadata["model_id"] == "openrouter/openai/gpt-oss-20b"
     assert metadata["api_base"] == "https://openrouter.ai/api/v1"
     assert metadata["adapter_backend"] == "json"
-    assert metadata["sub_model_id"] == "chatgpt/gpt-6.2-sol"
-    assert metadata["sub_api_base"] == "https://chatgpt.com/backend-api/codex"
+    assert metadata["sub_model_id"] == "openai-codex:gpt-6.2-sol"
+    assert metadata["sub_api_base"] is None
 
     assert metadata["task_id"] == "task_1"
     assert metadata["task_index"] == 2
@@ -282,8 +274,6 @@ def test_build_run_metadata_omits_sub_lm_fields_when_absent() -> None:
         api_base="https://openrouter.ai/api/v1",
         model="openrouter/openai/gpt-oss-20b",
         request_kwargs={},
-        supported_parameter_mode="off",
-        ignore_unsupported_parameters=frozenset(),
     )
     config = BenchRunConfig(
         log_dir=Path("/tmp/rlm-logs"),
@@ -327,8 +317,6 @@ def test_load_tasks_passes_task_id_without_task_limit(monkeypatch) -> None:
         api_base="https://openrouter.ai/api/v1",
         model="openrouter/openai/gpt-oss-20b",
         request_kwargs={},
-        supported_parameter_mode="off",
-        ignore_unsupported_parameters=frozenset(),
     )
     config = BenchRunConfig(
         log_dir=Path("/tmp/rlm-logs"),

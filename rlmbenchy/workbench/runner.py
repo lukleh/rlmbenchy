@@ -16,7 +16,6 @@ from rlmbenchy.datahub.scoring import score_answer
 from rlmbenchy.datahub.types import WorkloadBundle, WorkloadTask
 from rlmbenchy.datahub.workloads.support.active_task import active_task
 from rlmbenchy.datahub.workloads.support.task_selection import normalize_task_id_filter
-from rlmbenchy.lm_config import validate_supported_parameters_for_openrouter
 from rlmbenchy.logger import RLMLogger, VerbosePrinter
 from rlmbenchy.logger.live_display import LiveStepDisplay
 from rlmbenchy.rlm import (
@@ -80,16 +79,6 @@ def _stringify_answer_for_scoring(value: Any) -> str | None:
         return str(value)
 
 
-def _validate_lm_profile(profile: LMProfile, request_params: dict[str, Any]) -> None:
-    validate_supported_parameters_for_openrouter(
-        api_base=profile.api_base,
-        model=profile.model,
-        supported_parameter_mode=profile.supported_parameter_mode,
-        ignore_unsupported_parameters=profile.ignore_unsupported_parameters,
-        request_params=request_params,
-    )
-
-
 def _build_rlm_run_config(
     lm: LMProfile,
     adapter_mode: str,
@@ -97,7 +86,6 @@ def _build_rlm_run_config(
     seed: int,
 ) -> tuple[RLMRunConfig, str, dict[str, Any]]:
     request_params: dict[str, Any] = {**lm.request_kwargs, "seed": int(seed)}
-    _validate_lm_profile(lm, request_params)
     api_key = resolve_model_api_key(
         api_base=lm.api_base,
         api_key=lm.api_key,
@@ -110,7 +98,6 @@ def _build_rlm_run_config(
         api_key=api_key,
         adapter_mode=adapter_mode,
         request_kwargs=request_params,
-        lm_transport=lm.lm_transport,
     )
     return run_config, api_key, request_params
 
@@ -126,22 +113,18 @@ def _build_sub_lm(
     if lm is None:
         return None
     request_params: dict[str, Any] = {**lm.request_kwargs, "seed": int(seed)}
-    _validate_lm_profile(lm, request_params)
     api_key = resolve_model_api_key(
         api_base=lm.api_base,
         api_key=lm.api_key,
         api_key_env=lm.api_key_env,
         api_key_override=None,
     )
-    kwargs: dict[str, Any] = {
-        "api_base": lm.api_base,
-        "model": lm.model,
-        "api_key": api_key,
-        "request_kwargs": request_params,
-    }
-    if lm.lm_transport != "auto":
-        kwargs["lm_transport"] = lm.lm_transport
-    return build_runtime_lm(**kwargs)
+    return build_runtime_lm(
+        api_base=lm.api_base,
+        model=lm.model,
+        api_key=api_key,
+        request_kwargs=request_params,
+    )
 
 
 def _build_runtime(

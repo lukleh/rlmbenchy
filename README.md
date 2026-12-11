@@ -114,28 +114,32 @@ application.
 - Remote dataset workloads download data under the upstream dataset's terms.
   See the [third-party notices](https://github.com/lukleh/rlmbenchy/blob/main/THIRD_PARTY_NOTICES.md#dataset-integrations).
 
-### Experimental ChatGPT subscription transport
+### Experimental ChatGPT subscription profiles
 
-The bundled ChatGPT LM profiles provide an experimental compatibility path for
-running against the Codex Responses backend with an existing ChatGPT
-subscription. This is not a stable OpenAI Platform API:
+The bundled ChatGPT LM profiles run against the Codex Responses backend with
+an existing ChatGPT subscription, through DSPy's built-in `openai-codex`
+route. DSPy marks that route experimental, and it is not a stable OpenAI
+Platform API:
 
-- requests go directly to the Codex Responses backend and identify their
-  originator as `rlmbenchy`;
-- authentication reads a current access token from a file-backed
-  `~/.codex/auth.json` (or `$CODEX_HOME/auth.json`);
-- rlmbenchy never refreshes tokens or modifies the Codex credential file;
-- create or update the required file-backed login with
-  `codex login -c cli_auth_credentials_store=file`, then retry;
-- Codex credentials stored only in an operating-system keyring are not
-  available to this compatibility transport;
+- DSPy reads the Codex login in `~/.codex/auth.json` itself. `$CODEX_HOME`
+  is ignored, and so is an API key;
+- when the access token is within five minutes of expiry, DSPy refreshes it
+  and rewrites `~/.codex/auth.json`, holding a lock under
+  `~/.cache/lm15/locks`. Earlier versions of rlmbenchy only read the file;
+- create the file-backed login with
+  `codex login -c cli_auth_credentials_store=file`. A login stored only in
+  an operating-system keyring is not available;
 - file-backed Codex authentication stores sensitive tokens in plaintext;
   protect `auth.json` like a password;
-- an OpenAI Platform API key is not interchangeable with a ChatGPT/Codex OAuth
-  access token.
+- the profiles take no `api_base`: rlmbenchy refuses one, because DSPy would
+  send the subscription token to that address;
+- DSPy requests a reasoning summary (`auto`) and does not send the run seed,
+  which the run log records under `adaptations`.
 
 The backend protocol may change without notice. Prefer a normal OpenAI Platform
 profile when stability is more important than subscription-backed experiments.
+See the [LM profile README](rlmbenchy/resources/lm_profiles/README.md) for
+the details.
 
 ## Layout
 

@@ -40,13 +40,13 @@ class LoopRunResult:
 
 @dataclass(frozen=True)
 class RLMRunConfig:
-    api_base: str
+    # None for a ChatGPT subscription model, which has one fixed address.
+    api_base: str | None
     model: str
     api_key: str
     adapter_mode: str = "auto"
     request_kwargs: dict[str, Any] = field(default_factory=dict)
     num_retries: int = 0
-    lm_transport: str = "auto"
 
 
 @dataclass(frozen=True)

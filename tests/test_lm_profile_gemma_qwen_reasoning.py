@@ -3,18 +3,11 @@
 All tests are marked ``live_llm`` and skip when ``OPENROUTER_API_KEY`` is not
 set (in the environment or the project ``.env``). Each parameterized case loads
 a profile, builds its LM, calls ``dspy.Predict`` on a fixed combinatorics prompt,
-and asserts that OpenRouter surfaces the provider reasoning channel — driven by
-``reasoning = { enabled = true }`` in the profile.
-
-The same tests also serve as a drift guard for the structured reasoning schema
-used across these profiles; ``include_reasoning = true`` (legacy) would satisfy
-the runtime at OpenRouter today, but these tests pin the canonical
-``reasoning = { enabled = true }`` form.
+and asserts that OpenRouter returns the model's own reasoning next to the
+answer — driven by ``reasoning = { effort = "medium" }`` in the profile.
 """
 
 from __future__ import annotations
-
-from typing import Any
 
 import dspy
 import pytest
@@ -25,7 +18,7 @@ from rlmbenchy.runtime_config import (
     resolve_openrouter_api_key,
 )
 from rlmbenchy.workbench.config import load_lm_profile
-from tests.lm_profile_checks import last_provider_response, runtime_context
+from tests.lm_profile_checks import last_provider_reasoning, runtime_context
 
 PROFILES_DIR = BUNDLED_LM_PROFILES_DIR
 
@@ -40,7 +33,7 @@ class _ReasoningCodeSig(dspy.Signature):
     """Given a problem, write Python code that solves it and prints the answer."""
 
     task: str = dspy.InputField(desc="The problem to solve")
-    reasoning: dspy.Reasoning = dspy.OutputField()
+    reasoning: str = dspy.OutputField()
     code: str = dspy.OutputField(
         desc=(
             "Python code that solves the task. "
@@ -61,39 +54,7 @@ def _build_lm_from_profile(profile_filename: str) -> dspy.LM:
         model=profile.model,
         api_key=api_key,
         request_kwargs=profile.request_kwargs,
-        lm_transport=profile.lm_transport,
     )
-
-
-def _reasoning_channel_len(response: Any) -> int:
-    """Return total length of reasoning text across OpenRouter's possible
-    surfaces: ``message.reasoning`` (OpenRouter-normalized) or
-    ``message.reasoning_content`` (llama.cpp-style passthrough)."""
-    choices = (
-        getattr(response, "choices", None)
-        if not isinstance(response, dict)
-        else response.get("choices")
-    )
-    if not choices:
-        return 0
-    total = 0
-    for choice in choices:
-        message = (
-            getattr(choice, "message", None)
-            if not isinstance(choice, dict)
-            else choice.get("message")
-        )
-        if message is None:
-            continue
-        for attr in ("reasoning", "reasoning_content"):
-            value = (
-                getattr(message, attr, None)
-                if not isinstance(message, dict)
-                else message.get(attr)
-            )
-            if isinstance(value, str):
-                total += len(value)
-    return total
 
 
 _SKIP_IF_NO_KEY = pytest.mark.skipif(
@@ -123,7 +84,7 @@ def test_openrouter_thinking_profile_surfaces_reasoning_channel(
     with runtime_context(lm):
         pred = dspy.Predict(_ReasoningCodeSig)(task=TILING_PROBLEM)
 
-    channel_len = _reasoning_channel_len(last_provider_response(lm))
+    channel_len = len(last_provider_reasoning(lm))
 
     with capsys.disabled():
         print(f"\n[{profile_filename}] reasoning channel: {channel_len} chars")
@@ -131,5 +92,5 @@ def test_openrouter_thinking_profile_surfaces_reasoning_channel(
 
     assert channel_len > 0, (
         f"expected {profile_filename} to surface a non-empty reasoning channel "
-        f"on OpenRouter via reasoning = {{ enabled = true }}, got 0 chars"
+        f"on OpenRouter via reasoning.effort, got 0 chars"
     )

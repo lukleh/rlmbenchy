@@ -28,14 +28,12 @@ DEFAULT_CONFIG_DIR = _RUNTIME_PATHS.lm_profiles_dir
 
 @dataclass(frozen=True)
 class LMProfile:
-    api_base: str
+    # None for a ChatGPT subscription model, which has one fixed address.
+    api_base: str | None
     model: str
     request_kwargs: dict[str, Any]
-    supported_parameter_mode: str
-    ignore_unsupported_parameters: frozenset[str]
     api_key: str | None = None
     api_key_env: str | None = None
-    lm_transport: str = "auto"
 
 
 @dataclass(frozen=True)
@@ -88,30 +86,19 @@ def resolve_lm_profile_reference(
 
 
 def _parse_lm_profile(raw: dict[str, Any]) -> LMProfile:
-    (
-        api_base,
-        model,
-        request_kwargs,
-        supported_mode,
-        ignore_unsupported,
-        lm_transport,
-    ) = parse_lm_config(
+    api_base, model, request_kwargs = parse_lm_config(
         raw,
         default_api_base=DEFAULT_API_BASE,
         default_model=DEFAULT_MODEL,
         default_temperature=1.0,
-        default_max_tokens=None,
     )
     api_key, api_key_env = parse_lm_auth_config(raw)
     return LMProfile(
         api_base=api_base,
         model=model,
         request_kwargs=request_kwargs,
-        supported_parameter_mode=supported_mode,
-        ignore_unsupported_parameters=ignore_unsupported,
         api_key=api_key,
         api_key_env=api_key_env,
-        lm_transport=lm_transport,
     )
 
 
