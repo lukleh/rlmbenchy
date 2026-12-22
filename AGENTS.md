@@ -3,10 +3,11 @@
 ## Git Workflow
 
 - Never make changes directly in the primary checkout or on `main`. Before
-  editing, create a dedicated branch in a linked worktree under the primary
-  checkout's ignored `worktrees/` directory (for example,
-  `worktrees/<task-name>`) and do all task work there. Do not place worktrees
-  beside the repository at the same filesystem level.
+  editing, create a dedicated branch in a linked worktree at
+  `~/worktrees/rlmbenchy/<task-name>` and do all task work there. Do not place
+  worktrees inside the primary checkout or beside it at the same filesystem
+  level: the projects directory is backed up, and per-worktree environments
+  would bloat it.
 - After validating the requested work, commit all task changes on the worktree
   branch. Do not leave completed work unstaged or uncommitted unless the user
   explicitly asks for that.
