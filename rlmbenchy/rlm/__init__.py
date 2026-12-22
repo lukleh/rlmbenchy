@@ -10,7 +10,6 @@ __all__ = [
     "RLM_MAX_ITERATIONS",
     "RLM_MAX_LLM_CALLS",
     "VALID_ADAPTER_MODES",
-    "ChatGPTResponsesEngine",
     "DockerReplRuntime",
     "LMLoggingCallback",
     "LMProfile",
@@ -33,14 +32,11 @@ __all__ = [
     "resolve_lm_profile_path",
     "resolve_model_api_key",
     "run_task",
-    "validate_supported_parameters_for_openrouter",
 ]
 
 _MODULE_BY_NAME = {
-    "ChatGPTResponsesEngine": "rlmbenchy.rlm.lm",
     "build_lm": "rlmbenchy.rlm.lm",
     "resolve_model_api_key": "rlmbenchy.rlm.lm",
-    "validate_supported_parameters_for_openrouter": "rlmbenchy.lm_config",
     "DockerReplRuntime": "rlmbenchy.rlm.repl",
     "LocalProcessReplRuntime": "rlmbenchy.rlm.repl",
     "ReplExecutionTimeoutError": "rlmbenchy.rlm.repl",

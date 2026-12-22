@@ -100,28 +100,28 @@ def _find(events: list[dict[str, Any]], event_type: str) -> dict[str, Any]:
 
 
 def _openai_chat_history_entry(outputs: Any) -> dict[str, Any]:
-    """A DSPy-history-entry-shaped dict with an OpenAI-style response.
+    """A DSPy-history-entry-shaped dict for an answer of "4".
 
     DSPy stores the outputs it returns to the caller in the entry; the
-    callback finds the entry of a call by that object.
+    callback finds the entry of a call by that object. The response is DSPy's
+    canonical one, with the provider's own body in `provider_data`.
     """
+    usage = {"prompt_tokens": 13, "completion_tokens": 1, "total_tokens": 14}
+    message = {"role": "assistant", "content": "4"}
     return {
         "prompt": "solve: 2+2",
         "outputs": outputs,
-        "response": {
-            "choices": [
-                {
-                    "message": {"role": "assistant", "content": "4"},
-                    "finish_reason": "stop",
-                }
-            ],
-            "usage": {
-                "prompt_tokens": 13,
-                "completion_tokens": 1,
-                "total_tokens": 14,
+        "response": Response(
+            id="chatcmpl_1",
+            model="fake",
+            message=Message(role="assistant", parts=(TextPart(text="4"),)),
+            finish_reason="stop",
+            usage=Usage(input_tokens=13, output_tokens=1),
+            provider_data={
+                "choices": [{"message": message, "finish_reason": "stop"}],
+                "usage": {**usage, "cost": 0.00042},
             },
-            "cost": 0.00042,
-        },
+        ),
     }
 
 
@@ -337,7 +337,8 @@ def test_callback_logs_adapter_call_through_real_dspy_lm(tmp_path) -> None:
 
 def test_callback_logs_provider_body_of_real_dspy_response(tmp_path) -> None:
     """A canonical response carries the provider's own body; the log keeps it
-    and reads provider-reported cost and finish status from it."""
+    and reads the provider-reported cost from it. The finish reason is the
+    canonical one."""
     logger, events = _capture_events(tmp_path)
     callback = LMLoggingCallback(logger=logger)
     provider_body = {
@@ -366,7 +367,7 @@ def test_callback_logs_provider_body_of_real_dspy_response(tmp_path) -> None:
     assert request["data"]["messages"] == [{"role": "user", "content": "solve: 2+2"}]
     response = _find(events, "llm.response")
     assert response["data"]["provider_response"] == provider_body
-    assert response["data"]["finish_reason"] == "length"
+    assert response["data"]["finish_reason"] == "stop"
     assert response["stats"]["prompt_tokens"] == 13
     assert response["stats"]["generated_tokens"] == 5
     assert response["stats"]["cost_usd"] == round(0.00042, 8)

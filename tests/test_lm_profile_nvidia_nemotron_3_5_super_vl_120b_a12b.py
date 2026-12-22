@@ -5,13 +5,11 @@ model, auth env var, and request defaults.
 
 Layer B (marked ``live_llm``): build a real ``dspy.LM`` from the profile,
 send a tiny prompt to the NVIDIA-hosted NIM endpoint, and verify that the
-response contains the expected answer while surfacing a separate reasoning
-channel when thinking is enabled.
+response contains the expected answer. The profile sets no reasoning switch,
+so whether the endpoint returns the model's reasoning is only printed.
 """
 
 from __future__ import annotations
-
-from typing import Any
 
 import dspy
 import pytest
@@ -22,7 +20,7 @@ from rlmbenchy.workbench.config import LMProfile, load_lm_profile
 from tests.lm_profile_checks import (
     LIVE_CALL_CLIENT_TIMEOUT_S,
     LIVE_CALL_HARD_TIMEOUT_S,
-    last_provider_response,
+    last_provider_reasoning,
     live_call_deadline,
     runtime_context,
 )
@@ -44,12 +42,7 @@ def test_profile_identity(profile: LMProfile) -> None:
 
 
 def test_profile_request_defaults(profile: LMProfile) -> None:
-    assert profile.request_kwargs["temperature"] == 1.0
-    assert profile.request_kwargs["top_p"] == 0.95
-    assert profile.request_kwargs["chat_template_kwargs"] == {
-        "enable_thinking": True,
-        "force_nonempty_content": True,
-    }
+    assert profile.request_kwargs == {"temperature": 1.0, "top_p": 0.95}
 
 
 class _AnswerSig(dspy.Signature):
@@ -72,39 +65,9 @@ def _build_lm_from_profile(profile: LMProfile) -> dspy.LM:
         model=profile.model,
         api_key=api_key,
         request_kwargs=profile.request_kwargs,
-        lm_transport=profile.lm_transport,
         timeout=LIVE_CALL_CLIENT_TIMEOUT_S,
         num_retries=0,
     )
-
-
-def _provider_reasoning_channel(response: Any) -> str:
-    choices = (
-        getattr(response, "choices", None)
-        if not isinstance(response, dict)
-        else response.get("choices")
-    )
-    if not choices:
-        return ""
-
-    chunks: list[str] = []
-    for choice in choices:
-        message = (
-            getattr(choice, "message", None)
-            if not isinstance(choice, dict)
-            else choice.get("message")
-        )
-        if message is None:
-            continue
-        for attr in ("reasoning", "reasoning_content"):
-            value = (
-                getattr(message, attr, None)
-                if not isinstance(message, dict)
-                else message.get(attr)
-            )
-            if isinstance(value, str) and value.strip():
-                chunks.append(value)
-    return "\n".join(chunks)
 
 
 @pytest.mark.live_llm
@@ -112,7 +75,7 @@ def _provider_reasoning_channel(response: Any) -> str:
     not resolve_secret_for_env("NVIDIA_API_KEY"),
     reason="NVIDIA_API_KEY not set (env or project .env)",
 )
-def test_live_profile_smoke_surfaces_answer_and_reasoning(
+def test_live_profile_smoke_surfaces_answer(
     profile: LMProfile,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
@@ -147,10 +110,9 @@ def test_live_profile_smoke_surfaces_answer_and_reasoning(
             print(f"[live_llm] fail: {exc}")
         pytest.fail(str(exc))
 
-    reasoning = _provider_reasoning_channel(last_provider_response(lm)).strip()
+    reasoning = last_provider_reasoning(lm).strip()
     with capsys.disabled():
         print(f"[live_llm] output: {str(pred.answer).strip()!r}")
         print(f"[live_llm] reasoning_chars: {len(reasoning)}")
 
     assert str(pred.answer).strip().startswith("4")
-    assert reasoning

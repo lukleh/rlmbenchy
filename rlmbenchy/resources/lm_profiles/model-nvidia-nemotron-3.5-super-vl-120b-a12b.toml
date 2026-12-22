@@ -11,4 +11,3 @@ api_key_env = "NVIDIA_API_KEY"
 [lm.request]
 temperature = 1.0
 top_p = 0.95
-chat_template_kwargs = { enable_thinking = true, force_nonempty_content = true }

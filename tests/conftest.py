@@ -3,9 +3,12 @@ from __future__ import annotations
 import socket
 import sys
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Any
 
 import pytest
+
+from tests.lm_wire import NativeWire, install_native_wire, write_codex_login
 
 _PYTEST_CONFIG: pytest.Config | None = None
 
@@ -111,3 +114,51 @@ def _block_external_network(
             f"Offline test tried to connect to {sorted(set(refused))}. Mark the "
             "test `live_llm` or replace the remote call with a fake."
         )
+
+
+@pytest.fixture
+def native_wire(monkeypatch: pytest.MonkeyPatch) -> NativeWire:
+    """The requests DSPy's native engine sends; none leaves the process."""
+
+    return install_native_wire(monkeypatch)
+
+
+# DSPy works out where the Codex login is when it is imported, so a changed
+# HOME alone does not move it.
+_CODEX_LOGIN_PATH = "dspy._vendor.lm15.auth.CODEX_CLI_AUTH_PATH"
+
+
+@pytest.fixture(autouse=True)
+def _no_real_codex_login(
+    request: pytest.FixtureRequest,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path_factory: pytest.TempPathFactory,
+) -> None:
+    """Keep offline tests away from the Codex login of whoever runs them.
+
+    DSPy reads `~/.codex/auth.json` itself for an `openai-codex` model, and
+    rewrites it when the token is about to expire. A test that builds such an
+    LM without the `codex_home` fixture finds no login at all.
+    """
+    if request.node.get_closest_marker("live_llm") is not None:
+        return
+    missing = tmp_path_factory.mktemp("no-codex-login") / ".codex" / "auth.json"
+    monkeypatch.setattr(_CODEX_LOGIN_PATH, missing)
+
+
+@pytest.fixture
+def codex_home(
+    _no_real_codex_login: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> Path:
+    """A temporary HOME that holds a made-up Codex login.
+
+    Every test that builds an `openai-codex` LM uses it. DSPy's credential
+    lock lands under this HOME too.
+    """
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+    monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
+    monkeypatch.delenv("LM15_LOCK_DIR", raising=False)
+    monkeypatch.setattr(_CODEX_LOGIN_PATH, write_codex_login(home))
+    return home

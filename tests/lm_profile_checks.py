@@ -8,16 +8,17 @@ import socket
 import sys
 import threading
 from collections.abc import Callable, Iterator
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
 import dspy
 import pytest
 
-from rlmbenchy.chatgpt_auth import is_chatgpt_api_base, resolve_chatgpt_auth
+from rlmbenchy.lm_config import is_subscription_model
 from rlmbenchy.logger.otel import domain_events_from_otel_records
 from rlmbenchy.logger.rlm_logger import RLMLogger
-from rlmbenchy.rlm._response_extraction import response_to_dict
+from rlmbenchy.rlm._response_extraction import extract_message
 from rlmbenchy.rlm.lm import build_lm
 from rlmbenchy.rlm.runtime import LMLoggingCallback, build_adapter
 from rlmbenchy.runtime_config import (
@@ -49,34 +50,25 @@ def load_bundled_profile(filename: str) -> LMProfile:
 def assert_profile_identity(
     profile: LMProfile,
     *,
-    api_base: str,
+    api_base: str | None,
     model: str,
     api_key_env: str | None = None,
-    lm_transport: str = "auto",
 ) -> None:
     assert profile.api_base == api_base
     assert profile.model == model
     assert profile.api_key_env == api_key_env
-    assert profile.lm_transport == lm_transport
 
 
 def assert_profile_request(
-    profile: LMProfile,
-    expected_request: dict[str, Any],
-    *,
-    supported_parameter_mode: str = "warn",
-    ignore_unsupported_parameters: tuple[str, ...] = (),
+    profile: LMProfile, expected_request: dict[str, Any]
 ) -> None:
     assert profile.request_kwargs == expected_request
-    assert profile.supported_parameter_mode == supported_parameter_mode
-    assert profile.ignore_unsupported_parameters == frozenset(
-        ignore_unsupported_parameters
-    )
 
 
 def assert_profile_parses(profile: LMProfile) -> None:
-    assert profile.api_base
     assert profile.model
+    # A ChatGPT subscription model has one fixed address and names none.
+    assert bool(profile.api_base) != is_subscription_model(profile.model)
 
 
 def runtime_context(lm: dspy.LM) -> Any:
@@ -85,19 +77,13 @@ def runtime_context(lm: dspy.LM) -> Any:
     return dspy.context(lm=lm, adapter=build_adapter("auto"))
 
 
-def last_provider_response(lm: dspy.LM) -> dict[str, Any]:
-    """The provider's own response body for the LM's latest call."""
+def last_provider_reasoning(lm: dspy.LM) -> str:
+    """The reasoning the provider returned next to the LM's latest answer.
+    Empty when it returned none."""
 
     assert lm.history, "LM history should contain at least one entry after a call"
-    return response_to_dict(lm.history[-1].get("response"))
-
-
-def last_response_format(lm: dspy.LM) -> Any:
-    """The response format DSPy asked for in the LM's latest call."""
-
-    assert lm.history, "LM history should contain at least one entry after a call"
-    request = lm.history[-1].get("request")
-    return getattr(getattr(request, "config", None), "response_format", None)
+    message = extract_message(lm.history[-1].get("response")) or {}
+    return str(message.get("reasoning_content") or "")
 
 
 def _is_loopback_endpoint(api_base: str) -> bool:
@@ -157,6 +143,14 @@ def _resolve_api_key_or_skip(
     *,
     pytest_config: pytest.Config | None = None,
 ) -> str:
+    if is_subscription_model(profile.model):
+        # DSPy reads the Codex login itself. Only its presence is checked.
+        if not (Path.home() / ".codex" / "auth.json").is_file():
+            message = "no Codex login: run `codex login` (file-backed) first"
+            _emit_live_line(pytest_config, f"[live_llm] skip: {message}")
+            pytest.skip(message)
+        return ""
+
     load_project_env()
 
     explicit_key = str(profile.api_key or "").strip()
@@ -170,7 +164,7 @@ def _resolve_api_key_or_skip(
         _emit_live_line(pytest_config, f"[live_llm] skip: {message}")
         pytest.skip(message)
 
-    if "openrouter.ai" in profile.api_base.lower():
+    if "openrouter.ai" in str(profile.api_base or "").lower():
         api_key = resolve_openrouter_api_key(profile.api_key)
         if api_key:
             return api_key
@@ -180,20 +174,7 @@ def _resolve_api_key_or_skip(
         )
         pytest.skip("OPENROUTER_API_KEY not set (env or project .env)")
 
-    if explicit_key:
-        return explicit_key
-
-    if is_chatgpt_api_base(profile.api_base):
-        try:
-            return resolve_chatgpt_auth(
-                api_base=profile.api_base,
-                api_key=profile.api_key,
-            ).access_token
-        except RuntimeError as exc:
-            _emit_live_line(pytest_config, f"[live_llm] skip: {exc}")
-            pytest.skip(str(exc))
-
-    return ""
+    return explicit_key
 
 
 def _extract_text(value: Any) -> str:
@@ -259,7 +240,7 @@ def _live_lm(
     _emit_live_line(pytest_config, f"[live_llm] request: {profile.request_kwargs!r}")
     _emit_live_line(pytest_config, f"[live_llm] input: {SMOKE_PROMPT!r}")
 
-    if _is_loopback_endpoint(profile.api_base):
+    if profile.api_base and _is_loopback_endpoint(profile.api_base):
         _skip_if_loopback_endpoint_is_unavailable(
             profile.api_base,
             pytest_config=pytest_config,
@@ -272,10 +253,16 @@ def _live_lm(
         model=profile.model,
         api_key=api_key,
         request_kwargs=profile.request_kwargs,
-        lm_transport=profile.lm_transport,
         timeout=client_timeout,
         num_retries=0,
     )
+
+
+def _token_limit(profile: LMProfile, max_tokens: int) -> dict[str, Any]:
+    """The call options that cap a live call. The ChatGPT subscription route
+    has no output cap, and DSPy refuses one."""
+
+    return {} if is_subscription_model(profile.model) else {"max_tokens": max_tokens}
 
 
 def _live_call(
@@ -336,7 +323,7 @@ def run_live_profile_smoke(
     lm = _live_lm(profile, profile_name=profile_name, pytest_config=pytest_config)
 
     outputs, stats = _live_call(
-        lambda: lm(SMOKE_PROMPT, max_tokens=LIVE_CALL_MAX_TOKENS),
+        lambda: lm(SMOKE_PROMPT, **_token_limit(profile, LIVE_CALL_MAX_TOKENS)),
         max_tokens=LIVE_CALL_MAX_TOKENS,
         pytest_config=pytest_config,
     )
@@ -361,9 +348,8 @@ def run_live_profile_json_smoke(
     pytest_config: pytest.Config | None = None,
 ) -> None:
     """One real call in JSON adapter mode, which a run in `auto` mode falls
-    back to. DSPy picks the response format before the call: a strict schema
-    for a model LiteLLM lists as taking one, plain JSON mode otherwise. A
-    provider that refuses the format fails the call."""
+    back to. DSPy asks these providers for no response format: the prompt
+    alone says the answer is a JSON object."""
 
     lm = _live_lm(
         profile,
@@ -376,7 +362,7 @@ def run_live_profile_json_smoke(
         with dspy.context(lm=lm, adapter=build_adapter("json")):
             return dspy.Predict(_SmokeAnswer)(
                 instruction=SMOKE_PROMPT,
-                config={"max_tokens": LIVE_JSON_CALL_MAX_TOKENS},
+                config=_token_limit(profile, LIVE_JSON_CALL_MAX_TOKENS),
             )
 
     prediction, _stats = _live_call(
@@ -387,11 +373,6 @@ def run_live_profile_json_smoke(
         hard_timeout=LIVE_JSON_CALL_HARD_TIMEOUT_S,
     )
 
-    response_format = last_response_format(lm)
-    _emit_live_line(
-        pytest_config,
-        f"[live_llm] response format: {_preview_text(repr(response_format))}",
-    )
     _emit_live_line(
         pytest_config,
         f"[live_llm] output: {_preview_text(str(prediction.answer))!r}",

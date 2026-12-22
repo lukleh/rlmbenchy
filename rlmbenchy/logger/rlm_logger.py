@@ -46,7 +46,7 @@ def _serialize_value(value: Any) -> Any:
         return [_serialize_value(item) for item in value]
     if isinstance(value, (set, frozenset)):
         # Emit sets as sorted lists so asdict(config) preserves structure
-        # for frozen fields like LMProfile.ignore_unsupported_parameters.
+        # for frozenset fields of a config dataclass.
         return sorted((_serialize_value(item) for item in value), key=str)
     if isinstance(value, dict):
         return {str(key): _serialize_value(item) for key, item in value.items()}

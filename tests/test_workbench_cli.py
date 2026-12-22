@@ -20,8 +20,6 @@ def test_main_routes_task_id_runs_to_run_workload(tmp_path, monkeypatch) -> None
         api_base="https://openrouter.ai/api/v1",
         model="openrouter/openai/gpt-oss-20b",
         request_kwargs={},
-        supported_parameter_mode="off",
-        ignore_unsupported_parameters=frozenset(),
     )
     config = BenchRunConfig(
         log_dir=tmp_path / "logs",
@@ -153,8 +151,6 @@ def test_main_prints_single_task_completion_footer(
         api_base="https://openrouter.ai/api/v1",
         model="openrouter/openai/gpt-oss-20b",
         request_kwargs={},
-        supported_parameter_mode="off",
-        ignore_unsupported_parameters=frozenset(),
     )
     config = BenchRunConfig(
         log_dir=tmp_path / "logs",

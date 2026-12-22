@@ -9,8 +9,5 @@ model = "gpt-oss-20b"
 [lm.request]
 temperature = 1.0
 top_p = 1.0
+# Sent as `max_completion_tokens`, which recent llama.cpp builds read.
 max_tokens = 1024
-# llama.cpp server parses <think>...</think> into message.reasoning_content
-# when this is set, which keeps the thoughts out of the answer text. The run
-# log keeps that field.
-reasoning_format = "deepseek"
