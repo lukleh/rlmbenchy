@@ -106,3 +106,23 @@ def test_logger_writes_spans_and_metrics(tmp_path: Path) -> None:
     assert llm_span["attributes"]["gen_ai.provider.name"] == "openai"
     assert llm_span["attributes"]["gen_ai.usage.input_tokens"] == 5
     assert llm_span["attributes"]["gen_ai.usage.output_tokens"] == 2
+
+
+def test_run_metadata_in_the_log_holds_no_credential(tmp_path: Path) -> None:
+    """The metadata carries the whole run config, with the key of a profile."""
+    logger = RLMLogger(log_dir=tmp_path, file_name="test")
+
+    logger.log_metadata(
+        {
+            "config": {
+                "lm": {"api_key": "main-secret", "model": "m"},
+                "sub_lm": {"api_key": "sub-secret", "api_key_env": "KEY_NAME"},
+            },
+            "request_config": {"extra_headers": {"X-Key": "header-secret"}},
+        }
+    )
+
+    assert logger.log_file_path is not None
+    raw = Path(logger.log_file_path).read_text(encoding="utf-8")
+    assert "secret" not in raw
+    assert "KEY_NAME" in raw

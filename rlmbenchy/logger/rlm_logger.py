@@ -29,6 +29,7 @@ from rlmbenchy.logger.otel import (
     timestamp_nanos,
     trace_id_for_run,
 )
+from rlmbenchy.rlm._response_extraction import redact_sensitive
 from rlmbenchy.rlm._response_extraction import safe_optional_int as _safe_optional_int
 
 LOG_SCHEMA_NAME = OTEL_SCHEMA_NAME
@@ -451,7 +452,8 @@ class RLMLogger:
             return
 
         self._ensure_run_id()
-        serialized = _serialize_value(metadata)
+        # The metadata holds the profile, which may name an API key.
+        serialized = redact_sensitive(_serialize_value(metadata))
         self._metadata_logged = True
 
         data = dict(serialized)

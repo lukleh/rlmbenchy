@@ -261,6 +261,13 @@ def _count(usage: dict[str, Any], keys: tuple[str, ...]) -> int | None:
     return None
 
 
+def _complete_sum[T: (int, float)](values: list[T | None]) -> T | None:
+    """The sum, or None when a value is missing: a part is not the whole."""
+
+    known = [value for value in values if value is not None]
+    return sum(known) if known and len(known) == len(values) else None
+
+
 def extract_usage(
     response: Any,
     history_entry: dict[str, Any] | None,
@@ -276,8 +283,16 @@ def extract_usage(
     they sent, so the provider's own number fills a withheld count.
     """
 
-    first = _first(response)
     recorded = history_entry.get("usage") if isinstance(history_entry, dict) else None
+    if isinstance(response, (list, tuple)) and len(response) > 1 and recorded != {}:
+        # DSPy's sum skips a candidate whose count it withheld, and the rest
+        # would look complete. Each candidate is read on its own instead.
+        candidates = [extract_usage(item, None) for item in response]
+        return {
+            name: _complete_sum([usage[name] for usage in candidates])
+            for name in ("prompt_tokens", "generated_tokens", "total_tokens")
+        }
+    first = _first(response)
     if isinstance(recorded, dict):
         usage = {
             "prompt_tokens": _count(recorded, ("prompt_tokens",)),
@@ -322,7 +337,8 @@ def extract_cost(
     estimates a cost from a price list for the models it knows; that is not
     what the call was billed, and it is not used. A call DSPy answered from
     its cache was not billed; DSPy records it with empty usage, and it gets
-    no cost here.
+    no cost here. An `n > 1` call has a cost only when every candidate
+    reported one.
     """
 
     if response is None:
@@ -332,14 +348,16 @@ def extract_cost(
         return None
     # Every candidate of an `n > 1` call is a billed completion.
     candidates = response if isinstance(response, (list, tuple)) else [response]
-    reported = [
-        float(cost)
-        for item in candidates
-        if isinstance(item, Response)
-        and isinstance(cost := _provider_usage(item).get("cost"), (int, float))
-        and not isinstance(cost, bool)
-    ]
-    return sum(reported) if reported else None
+    return _complete_sum([_reported_cost(item) for item in candidates])
+
+
+def _reported_cost(response: Any) -> float | None:
+    if not isinstance(response, Response):
+        return None
+    cost = _provider_usage(response).get("cost")
+    if isinstance(cost, bool) or not isinstance(cost, (int, float)):
+        return None
+    return float(cost)
 
 
 def adaptations_to_dicts(history_entry: dict[str, Any] | None) -> list[dict[str, Any]]:
@@ -596,12 +614,18 @@ def prompt_and_messages(raw_prompt: Any) -> tuple[str | None, list[dict[str, Any
 # ---------------------------------------------------------------------------
 
 
+# Custom headers are redacted whole: any name can carry a credential.
+_SENSITIVE_KEYS = frozenset(
+    {"api_key", "authorization", "auth_token", "token", "headers", "extra_headers"}
+)
+
+
 def redact_sensitive(value: Any) -> Any:
     if isinstance(value, dict):
         redacted: dict[str, Any] = {}
         for key, item in value.items():
             key_lower = str(key).strip().lower()
-            if key_lower in {"api_key", "authorization", "auth_token", "token"}:
+            if key_lower in _SENSITIVE_KEYS and item is not None:
                 redacted[str(key)] = "***REDACTED***"
             else:
                 redacted[str(key)] = redact_sensitive(item)

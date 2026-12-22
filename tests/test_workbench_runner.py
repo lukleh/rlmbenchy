@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 import dspy
+import pytest
 
 import rlmbenchy.workbench.runner as runner_module
 from rlmbenchy.datahub.types import WorkloadBundle, WorkloadTask
@@ -379,3 +380,44 @@ def test_build_runtime_uses_local_backend() -> None:
     runtime = runner_module._build_runtime(spec)
 
     assert isinstance(runtime, LocalProcessReplRuntime)
+
+
+@pytest.mark.parametrize(
+    "setting",
+    [
+        {"chat_template_kwargs": {"enable_thinking": True}},
+        {"reasoning_format": "deepseek"},
+        {"no_such_setting": 1},
+    ],
+    ids=lambda setting: next(iter(setting)),
+)
+def test_sub_model_setting_dspy_cannot_send_stops_the_run_before_a_task(
+    setting: dict[str, object],
+) -> None:
+    """Inside a run only the main model's code would see the error, and the
+    task could still count as finished."""
+    from rlmbenchy.workbench.config import LMProfile
+
+    (name,) = setting
+    profile = LMProfile(
+        api_base="http://127.0.0.1:8001/v1",
+        model="gpt-oss-20b",
+        request_kwargs=setting,
+    )
+
+    with pytest.raises(Exception, match=name):
+        runner_module._build_sub_lm(profile, seed=1)
+
+
+def test_every_bundled_profile_builds_as_a_sub_model(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from rlmbenchy.workbench.config import load_lm_profile
+
+    monkeypatch.setenv("NVIDIA_API_KEY", "test-key")
+    profiles = Path(runner_module.__file__).parents[1] / "resources" / "lm_profiles"
+    paths = sorted(profiles.glob("*.toml"))
+
+    assert paths
+    for path in paths:
+        assert runner_module._build_sub_lm(load_lm_profile(path), seed=1) is not None

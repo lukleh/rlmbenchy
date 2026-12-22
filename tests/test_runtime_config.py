@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -100,6 +101,39 @@ def test_load_lm_profile_passes_request_settings_as_written(tmp_path: Path) -> N
         ("[lm.request]\nmax_tokens = 1.5\n", "lm.request.max_tokens"),
         ('[lm.request]\nreasoning = "high"\n', "lm.request.reasoning must be a table"),
         ("[lm.request]\nreasoning = true\n", "lm.request.reasoning must be a table"),
+        ("[lm.request]\nreasoning = { max_tokens = 2000 }\n", "max_tokens"),
+        ('[lm.request]\nreasoning = { efort = "high" }\n', "efort"),
+        (
+            '[lm.request]\nreasoning = { effort = "high", exclude = true }\n',
+            "exclude",
+        ),
+        ("[lm.request]\nreasoning = {}\n", "needs an effort"),
+        ('[lm.request]\nreasoning = { summary = "auto" }\n', "needs an effort"),
+        ('[lm.request]\nbase_url = "http://x/v1"\n', "base_url.*write lm.api_base"),
+        ('[lm.request]\napi_base = "http://x/v1"\n', "api_base.*write lm.api_base"),
+        ('[lm.request]\napi_key = "k"\n', "api_key.*write lm.api_key"),
+        ("[lm.request]\nn = -1\n", "lm.request.n must be a positive"),
+        ("[lm.request]\nn = 0\n", "lm.request.n must be a positive"),
+        ("[lm.request]\nn = true\n", "lm.request.n must be a positive"),
+        ("[lm.request]\nn = 1.5\n", "lm.request.n must be a positive"),
+        ("[lm.request]\nnum_generations = 0\n", "num_generations must be a positive"),
+        ('[lm.request]\nreasoning = { enabled = "false" }\n', "true or false"),
+        ("[lm.request]\nreasoning = { enabled = 0 }\n", "true or false"),
+        (
+            '[lm.request]\nreasoning = { enabled = false, effort = "high" }\n',
+            "contradicts itself",
+        ),
+        (
+            '[lm.request]\nreasoning = { enabled = true, effort = "none" }\n',
+            "contradicts itself",
+        ),
+        ('[lm.request]\nextra_headers = { X-Key = "k" }\n', "extra_headers"),
+        ('[lm.request]\nfinetuning_model = "x"\n', "finetuning_model is not a"),
+        ("[lm.request]\nrollout_id = 1\n", "rollout_id is not a request"),
+        (
+            "[lm.request]\nmax_tokens = 20000\nmax_completion_tokens = 30000\n",
+            "are one setting",
+        ),
     ],
 )
 def test_load_lm_profile_names_the_setting_it_refuses(
@@ -107,6 +141,61 @@ def test_load_lm_profile_names_the_setting_it_refuses(
 ) -> None:
     with pytest.raises(ValueError, match=message):
         load_lm_profile(_write_profile(tmp_path, body))
+
+
+def test_load_lm_profile_takes_the_token_limit_under_its_other_name(
+    tmp_path: Path,
+) -> None:
+    body = "[lm.request]\nmax_completion_tokens = 20000\n"
+
+    profile = load_lm_profile(_write_profile(tmp_path, body))
+
+    assert profile.request_kwargs["max_tokens"] == 20000
+    assert "max_completion_tokens" not in profile.request_kwargs
+
+
+@pytest.mark.parametrize(
+    "setting",
+    [
+        "n = 2",
+        "reasoning = { enabled = false }",
+        "reasoning = { enabled = true }",
+        'reasoning = { enabled = true, effort = "high" }',
+        'reasoning = { enabled = false, effort = "none" }',
+        'reasoning = { effort = "none" }',
+    ],
+)
+def test_load_lm_profile_takes_consistent_settings_as_written(
+    tmp_path: Path, setting: str
+) -> None:
+    (name,) = tomllib.loads(setting)
+
+    profile = load_lm_profile(_write_profile(tmp_path, f"[lm.request]\n{setting}\n"))
+
+    assert profile.request_kwargs[name] == tomllib.loads(setting)[name]
+
+
+def test_a_complete_earlier_chatgpt_profile_is_pointed_to_the_new_form(
+    tmp_path: Path,
+) -> None:
+    """Such a profile also has `[lm]` keys that are unknown now. Naming those
+    first would leave the reader to find out the rest one error at a time."""
+    path = tmp_path / "earlier.toml"
+    path.write_text(
+        """
+[lm]
+api_base = "https://chatgpt.com/backend-api/codex"
+model = "chatgpt/gpt-6.2-sol"
+transport = "chatgpt_responses"
+
+[lm.supported_params]
+mode = "off"
+""",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match="openai-codex:<model>"):
+        load_lm_profile(path)
 
 
 def test_load_bench_run_config_with_inline_lm(tmp_path: Path) -> None:

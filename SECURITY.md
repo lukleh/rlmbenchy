@@ -68,8 +68,9 @@ and a profile cannot turn it on: `cache` under `[lm.request]` is refused.
 DSPy also uses `orjson` to save and load programs, to write fine-tuning
 data and to stream responses; this project uses none of those. That is a
 statement about this project's own runs, not a fix: code that imports
-rlmbenchy and turns DSPy's cache on, or that uses those DSPy features, does
-reach `orjson`.
+rlmbenchy and uses those DSPy features does reach `orjson`. So does a
+`dspy.LM` you build yourself and pass as `sub_lm`, unless you build it with
+`cache=False`: DSPy turns its cache on by default.
 
 CI ignores these three advisories explicitly so that any additional
 vulnerability still fails the audit. Remove the ignores when a fixed

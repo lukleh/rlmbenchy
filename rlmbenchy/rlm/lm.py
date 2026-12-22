@@ -4,10 +4,19 @@ from __future__ import annotations
 
 import os
 from typing import Any
+from urllib.parse import urlsplit
 
 import dspy
+from dspy.clients.backend_selection import select_backend
+from dspy.clients.engines.lm15_engine import LM15Engine
+from dspy.clients.requests import build_request
+from dspy.lm15 import RouterConfig
 
-from rlmbenchy.lm_config import is_subscription_model, refuse_earlier_chatgpt_profile
+from rlmbenchy.lm_config import (
+    check_request_settings,
+    is_subscription_model,
+    refuse_earlier_chatgpt_profile,
+)
 from rlmbenchy.runtime_config import (
     load_project_env,
     resolve_openrouter_api_key,
@@ -52,45 +61,125 @@ def _has_no_usage(response: Any) -> bool:
     )
 
 
-class SubscriptionLM(dspy.LM):
-    """``dspy.LM`` on the ``openai-codex`` route, with two checks DSPy lacks.
+def _refuse_subscription_stop(model: str, stop: Any) -> None:
+    """Refuse a ``stop`` sequence on the ChatGPT subscription route.
 
-    The route is DSPy's own: its engine, its reading of the Codex login, its
-    request. This class only refuses an ``api_base`` and fails a call whose
-    response carries no usage record.
+    The Responses API has no such setting. DSPy closes the stream at the
+    sequence, before the usage record, and the answer then looks the same as
+    one the backend failed halfway.
+    """
+    if stop:
+        raise ValueError(
+            f"{model!r} takes no stop sequence: DSPy would cut the answer itself, "
+            "and it could not be told from a failed response."
+        )
+
+
+def _has_no_choices(response: Any) -> bool:
+    """Whether a Chat Completions body came back without any choice."""
+    body = getattr(response, "provider_data", None)
+    if not isinstance(body, dict) or body.get("choices"):
+        return False
+    return not any(
+        getattr(part, "text", None) or part.type == "tool_call"
+        for part in response.message.parts
+    )
+
+
+class ProfileLM(dspy.LM):
+    """The ``dspy.LM`` of every profile, with the checks DSPy lacks.
+
+    The request, the engine and the reading of the Codex login are DSPy's own.
+    This class refuses to send the ChatGPT subscription token to another
+    address, and fails a call whose response is an error DSPy reads as an
+    empty answer. The checks go by the model of the LM at the time of the
+    call, so they hold for a copy made with another model too.
     """
 
+    @property
+    def logged_model(self) -> str:
+        """The model id for logs, without the routing prefix `build_lm` adds.
+
+        `openai/` names the wire format of a server, not who runs the model.
+        An id without a vendor part keeps the prefix.
+        """
+        served = self.model.removeprefix("openai/")
+        return served if "/" in served else self.model
+
     def __call__(self, prompt: Any = None, **options: Any) -> Any:
-        _refuse_subscription_api_base(self.model, {**self.kwargs, **options})
+        self._check_subscription_call(prompt, options)
         return super().__call__(prompt, **options)
 
     async def acall(self, prompt: Any = None, **options: Any) -> Any:
-        _refuse_subscription_api_base(self.model, {**self.kwargs, **options})
+        self._check_subscription_call(prompt, options)
         return await super().acall(prompt, **options)
 
-    def update_history(self, entry: dict[str, Any]) -> None:
-        """Record the call, then fail it when the backend reported no usage.
+    def _check_subscription_call(self, prompt: Any, options: dict[str, Any]) -> None:
+        if not is_subscription_model(self.model):
+            return
+        settings = {**self.kwargs, **options}
+        _refuse_subscription_api_base(self.model, settings)
+        # An adapter hands over a finished request, which has its own settings.
+        request = options.get("request", prompt)
+        config = getattr(request, "config", None)
+        _refuse_subscription_stop(
+            self.model, settings.get("stop") or getattr(config, "stop", None)
+        )
 
-        DSPy 3.5.0 reads a stream that ends in ``response.failed`` as a
-        finished answer: the text so far, usually none, and an empty usage
-        record. A completed response always reports its tokens. DSPy calls
-        this hook once for every call, before the call returns and inside
-        its callbacks, so the failure is logged as the error of that call.
-        It is not called while ``dspy.settings.disable_history`` is set.
+    def update_history(self, entry: dict[str, Any]) -> None:
+        """Record the call, then fail it when the response is no answer.
+
+        On the subscription route DSPy 3.5.0 reads a stream that ends in
+        ``response.failed`` as a finished answer: the text so far, usually
+        none, and an empty usage record. A completed response reports its
+        tokens. On a Chat Completions route it reads a body without
+        ``choices`` as an empty answer. DSPy calls this hook once for every
+        call, before the call returns and inside its callbacks, so the
+        failure is logged as the error of that call. By then DSPy's retries
+        are over: ``num_retries`` does not cover these failures. The hook is
+        not called while ``dspy.settings.disable_history`` is set.
         """
         super().update_history(entry)
         responses = entry.get("response")
         # One response, or all the candidates of an `n > 1` call.
         if not isinstance(responses, (list, tuple)):
             responses = [responses]
-        if any(_has_no_usage(response) for response in responses):
-            raise dspy.LMProviderError(
-                "The ChatGPT backend ended the response without a usage record, "
-                "which is how DSPy 3.5.0 returns a failed response "
-                "(`response.failed`). The reason is not available.",
+        if is_subscription_model(self.model):
+            if any(_has_no_usage(response) for response in responses):
+                raise dspy.LMProviderError(
+                    "The ChatGPT backend ended the response without a usage record, "
+                    "which is how DSPy 3.5.0 returns a failed response "
+                    "(`response.failed`). The reason is not available.",
+                    model=self.model,
+                    provider="openai-codex",
+                )
+        elif any(_has_no_choices(response) for response in responses):
+            raise dspy.LMServerError(
+                "The provider answered without any choices, which DSPy 3.5.0 "
+                "returns as an empty answer.",
                 model=self.model,
-                provider="openai-codex",
             )
+
+
+def refuse_unsendable_settings(lm: dspy.LM) -> None:
+    """Raise what DSPy would raise on the first call, without a request.
+
+    A sub-model's first call is made from the main model's code, which can
+    catch the error and carry on without the sub-model.
+    """
+    request = build_request(lm, "settings check")
+    select_backend(lm, request=request)
+    engine = LM15Engine(RouterConfig(env={}), model_type=lm.model_type)
+    try:
+        engine.plan(request)
+    finally:
+        engine.close()
+
+
+def _is_openrouter_address(api_base: str | None) -> bool:
+    address = str(api_base or "").strip().lower()
+    host = urlsplit(address if "://" in address else f"//{address}").hostname or ""
+    return host == "openrouter.ai" or host.endswith(".openrouter.ai")
 
 
 def load_openrouter_api_key() -> str:
@@ -123,7 +212,7 @@ def resolve_model_api_key(
             f"Missing model API key in environment variable {env_name!r}."
         )
 
-    if "openrouter.ai" in str(api_base or "").strip().lower():
+    if _is_openrouter_address(api_base):
         openrouter_key = load_openrouter_api_key()
         if openrouter_key:
             return openrouter_key
@@ -134,19 +223,6 @@ def resolve_model_api_key(
     return explicit_key
 
 
-# Arguments of ``dspy.LM`` that are not request settings. Written under
-# ``[lm.request]`` they would change how the LM is built without a word:
-# ``provider`` is DSPy's fine-tuning provider, not OpenRouter's routing table.
-# ``cache`` would turn DSPy's response cache on; runs are made with it off
-# (see SECURITY.md).
-_NOT_REQUEST_SETTINGS = (
-    "provider",
-    "engine",
-    "async_engine",
-    "model",
-    "model_type",
-    "cache",
-)
 # A local server takes any key, and DSPy refuses to send none.
 _KEYLESS_SERVER_API_KEY = "not-needed"
 
@@ -168,41 +244,47 @@ def build_lm(
     Any other model is the id of a model on an OpenAI-compatible Chat
     Completions server at ``api_base`` and reaches that server unchanged.
     """
-    misplaced = [
-        name for name in _NOT_REQUEST_SETTINGS if name in (request_kwargs or {})
-    ]
-    if misplaced:
-        raise ValueError(
-            f"lm.request.{misplaced[0]} is not a request setting: `dspy.LM` reads "
-            "it as an argument of its own and would not send it."
-        )
     refuse_earlier_chatgpt_profile(model, api_base)
+    if is_subscription_model(model):
+        named = {"api_base": api_base}
+        for settings in (named, request_kwargs or {}, extra_kwargs):
+            _refuse_subscription_api_base(model, settings)
+            _refuse_subscription_stop(model, settings.get("stop"))
     kwargs: dict[str, Any] = {
         "cache": False,
-        **(request_kwargs or {}),
+        **check_request_settings(request_kwargs or {}),
         **extra_kwargs,
         # DSPy's native engine and nothing else: a setting it cannot send is
         # refused by name on the first call, never handed to another engine.
         "engine": "lm15",
     }
     if is_subscription_model(model):
-        _refuse_subscription_api_base(model, {"api_base": api_base})
-        _refuse_subscription_api_base(model, kwargs)
         if api_key or kwargs.get("api_key"):
             raise ValueError(
                 f"{model!r} takes no API key: DSPy reads the Codex login in "
                 "`~/.codex/auth.json` and ignores a key it is given."
             )
-        return SubscriptionLM(model, **kwargs)
+        return ProfileLM(model, **kwargs)
     if api_base:
-        kwargs.setdefault("api_base", api_base)
+        kwargs["api_base"] = api_base
     if model.startswith("openrouter/"):
         # A provider DSPy knows: the model goes to it as written. Without a
         # key DSPy names the environment variable it looked in.
         if api_key:
             kwargs["api_key"] = api_key
-        return dspy.LM(model, **kwargs)
-    if not kwargs.get("api_base"):
+        if (
+            api_base
+            and not kwargs.get("api_key")
+            and not _is_openrouter_address(api_base)
+        ):
+            raise ValueError(
+                f"{model!r} at {api_base!r} needs a key of its own: DSPy would send "
+                "OPENROUTER_API_KEY to that address. Set lm.api_key or "
+                'lm.api_key_env; api_key_env = "OPENROUTER_API_KEY" sends that '
+                "key there on purpose."
+            )
+        return ProfileLM(model, **kwargs)
+    if not api_base:
         raise ValueError(
             f"{model!r} needs an api_base: it is read as the id of a model on an "
             "OpenAI-compatible server."
@@ -210,6 +292,6 @@ def build_lm(
     # The `openai/` prefix is DSPy's name for the Chat Completions wire; what
     # follows it is the provider's own model id.
     kwargs["model_type"] = "chat"
-    return dspy.LM(
+    return ProfileLM(
         f"openai/{model}", api_key=api_key or _KEYLESS_SERVER_API_KEY, **kwargs
     )

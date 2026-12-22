@@ -279,15 +279,25 @@ Three producers, each at its natural boundary:
   The ChatGPT subscription profiles are listed the same way, the run
   `seed` included, although their route does not send it; the `adaptations`
   of the response say so.
-  The values of `api_key`, `authorization`, `auth_token` and `token` keys
-  are redacted, at any depth.
-- `llm.response` lists under `adaptations` what DSPy changed or left out
-  when it turned the request into the provider's format, one entry per
+  The values of `api_key`, `authorization`, `auth_token`, `token`,
+  `headers` and `extra_headers` keys are redacted, at any depth, here and in
+  the run configuration of `run.started`. A credential under another name is
+  logged as written.
+- `model` on `llm.*` and `subllm.*` records is the profile's model id. For
+  an id without a vendor part on an OpenAI-compatible server it is
+  `openai/<id>`. `gen_ai.provider.name` is read from it.
+- `llm.response` and `subllm.response` list under `adaptations` what DSPy
+  changed or left out when it turned the request into the provider's format, one entry per
   change with `field`, `action`, `reason` and the value asked for. A `top_k`
   setting, which the Chat Completions format cannot carry, shows up there as
   `config.top_k` / `dropped`, and the run seed of a ChatGPT subscription
   profile as `config.seed` / `dropped`. The key is absent when nothing was
   adapted.
+- For an `n > 1` call the token counts and the cost cover every candidate. A
+  figure that one candidate lacks is left out, not summed from the rest.
+- A Chat Completions answer without any `choices` is logged as `llm.error`
+  with `error_type` `LMServerError`. DSPy 3.5.0 hands it back as an empty
+  answer.
 - A ChatGPT subscription call whose response carries no usage record is
   logged as `llm.error` with `error_type` `LMProviderError`, not as an
   `llm.response`: that is how DSPy 3.5.0 hands back a response the backend
