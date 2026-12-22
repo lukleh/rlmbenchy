@@ -575,3 +575,23 @@ def test_openrouter_key_is_sent_to_openrouter(
     monkeypatch.setenv("OPENROUTER_API_KEY", "openrouter-key")
 
     assert resolve_model_api_key(api_base=api_base) == "openrouter-key"
+
+
+@pytest.mark.parametrize("model", ["openrouter/openai/gpt-oss-20b", "my-model"])
+def test_a_second_address_never_gets_the_key_of_the_first(
+    model: str, monkeypatch: pytest.MonkeyPatch, native_wire: NativeWire
+) -> None:
+    """The key is looked up for `lm.api_base`, OpenRouter's by default. DSPy
+    would send it to an address among the request settings."""
+    monkeypatch.setenv("OPENROUTER_API_KEY", "openrouter-key")
+    api_base = "https://openrouter.ai/api/v1"
+
+    with pytest.raises(ValueError, match="write lm.api_base"):
+        build_lm(
+            api_base=api_base,
+            model=model,
+            api_key=resolve_model_api_key(api_base=api_base),
+            request_kwargs={"api_base": _OTHER_HOST},
+        )
+
+    assert native_wire.urls == []

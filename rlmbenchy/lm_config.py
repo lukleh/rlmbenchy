@@ -37,8 +37,10 @@ _LM_ARGUMENTS = frozenset(
         "rollout_id",
     }
 )
-# Connection settings with a place of their own in a profile.
+# Connection settings with a place of their own in a profile. The API key is
+# chosen for ``lm.api_base``; a second address here would receive that key.
 _CONNECTION_SETTINGS = {
+    "api_base": "write lm.api_base",
     "base_url": "write lm.api_base",
     "api_key": "write lm.api_key or lm.api_key_env",
 }
@@ -46,6 +48,9 @@ _CONNECTION_SETTINGS = {
 # call, after the run log has recorded the settings, credentials included.
 _HEADER_SETTINGS = frozenset({"headers", "extra_headers"})
 _REASONING_KEYS = frozenset({"effort", "enabled", "summary"})
+_REASONING_OFF_EFFORTS = ("none", "off")
+# DSPy's two names for the number of answers to one call.
+_CANDIDATE_COUNTS = ("n", "num_generations")
 
 
 def is_subscription_model(model: object) -> bool:
@@ -102,6 +107,12 @@ def check_request_settings(request_kwargs: dict[str, Any]) -> dict[str, Any]:
                 "no custom headers."
             )
 
+    for name in _CANDIDATE_COUNTS:
+        # DSPy checks the count on the first call, and reads 0 as 1.
+        count = settings.get(name, 1)
+        if isinstance(count, bool) or not isinstance(count, int) or count < 1:
+            raise ValueError(f"lm.request.{name} must be a positive integer.")
+
     if "max_completion_tokens" in settings:
         # For an OpenAI reasoning model `dspy.LM` crashes on this spelling.
         limit = settings.pop("max_completion_tokens")
@@ -126,6 +137,21 @@ def check_request_settings(request_kwargs: dict[str, Any]) -> dict[str, Any]:
             raise ValueError(
                 "lm.request.reasoning needs an effort, or enabled = false: DSPy "
                 "would read the table as effort medium."
+            )
+        # DSPy takes anything but `false` as on, and drops the losing half of
+        # a contradiction.
+        enabled = reasoning.get("enabled", True)
+        if not isinstance(enabled, bool):
+            raise ValueError("lm.request.reasoning.enabled must be true or false.")
+        effort = reasoning.get("effort")
+        if (
+            "enabled" in reasoning
+            and effort is not None
+            and enabled == (effort in _REASONING_OFF_EFFORTS)
+        ):
+            raise ValueError(
+                f"lm.request.reasoning contradicts itself: enabled = "
+                f"{str(enabled).lower()} with effort = {effort!r}."
             )
     return settings
 

@@ -74,7 +74,9 @@ Where a profile's requests go:
   `"none"`). There is no bare "on": `{ enabled = true }` is read by DSPy as
   effort `medium`, so write the effort. `summary` is the only other key; any
   other one (OpenRouter's `max_tokens` and `exclude`, or a typo) is refused
-  when the profile is loaded, because DSPy would ignore it.
+  when the profile is loaded, because DSPy would ignore it. So is an
+  `enabled` that is not `true` or `false`, or that contradicts the effort.
+- `n`, the number of answers to one call, must be a positive integer.
 - `num_retries` sets how often DSPy repeats a call that failed with a rate
   limit, a timeout, a server error or a connection error. Without it the
   main model's call is sent once and such an error ends the task; a
@@ -106,8 +108,9 @@ Where a profile's requests go:
   loaded. They are arguments of `dspy.LM` itself,
   which would take them without sending anything; `provider` in particular
   is not OpenRouter's routing preference, and `cache` would turn on DSPy's
-  response cache, which runs are always made without. `base_url` and
-  `api_key` are refused too: they belong under `[lm]`.
+  response cache, which runs are always made without. `api_base`,
+  `base_url` and `api_key` are refused too: they belong under `[lm]`, where
+  the key is chosen for the address it goes to.
 - `top_k` is neither sent nor refused: the Chat Completions wire has no
   such field, so DSPy drops it and records the fact. The run log lists it
   under `adaptations` of the `llm.response` or `subllm.response` event.

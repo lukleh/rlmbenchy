@@ -266,26 +266,25 @@ def build_lm(
             )
         return ProfileLM(model, **kwargs)
     if api_base:
-        kwargs.setdefault("api_base", api_base)
+        kwargs["api_base"] = api_base
     if model.startswith("openrouter/"):
         # A provider DSPy knows: the model goes to it as written. Without a
         # key DSPy names the environment variable it looked in.
         if api_key:
             kwargs["api_key"] = api_key
-        address = kwargs.get("api_base")
         if (
-            address
+            api_base
             and not kwargs.get("api_key")
-            and not _is_openrouter_address(address)
+            and not _is_openrouter_address(api_base)
         ):
             raise ValueError(
-                f"{model!r} at {address!r} needs a key of its own: DSPy would send "
+                f"{model!r} at {api_base!r} needs a key of its own: DSPy would send "
                 "OPENROUTER_API_KEY to that address. Set lm.api_key or "
                 'lm.api_key_env; api_key_env = "OPENROUTER_API_KEY" sends that '
                 "key there on purpose."
             )
         return ProfileLM(model, **kwargs)
-    if not kwargs.get("api_base"):
+    if not api_base:
         raise ValueError(
             f"{model!r} needs an api_base: it is read as the id of a model on an "
             "OpenAI-compatible server."
