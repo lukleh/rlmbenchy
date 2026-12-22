@@ -70,32 +70,45 @@ Where a profile's requests go:
   off. OpenRouter receives it as its `reasoning` object (`{"effort": ...}`,
   `{"enabled": false}`), any other server as `reasoning_effort` (off is
   `"none"`). There is no bare "on": `{ enabled = true }` is read by DSPy as
-  effort `medium`, so write the effort.
+  effort `medium`, so write the effort. `summary` is the only other key; any
+  other one (OpenRouter's `max_tokens` and `exclude`, or a typo) is refused
+  when the profile is loaded, because DSPy would ignore it.
 - `num_retries` sets how often DSPy repeats a call that failed with a rate
   limit, a timeout, a server error or a connection error. Without it the
-  main model's call is sent once and such an error ends the task.
+  main model's call is sent once and such an error ends the task; a
+  sub-model gets DSPy's default of three retries. DSPy waits as long as the
+  provider's `Retry-After` asks, with no upper limit, and 1, 2, 4, ...
+  seconds without one. Two failures are not retried, because they are
+  noticed only after DSPy's retries: an answer without any `choices`, and a
+  `response.failed` of the ChatGPT route.
 - `max_tokens` reaches OpenRouter as `max_tokens` and any other server as
   `max_completion_tokens`. A local server must read the new name: recent
   llama.cpp builds do, older ones would ignore the limit.
+  `max_completion_tokens` in a profile is read as `max_tokens`.
 - A setting DSPy does not know fails the first call with an error that names
   it (`LMUnsupportedFeatureError`). That covers the provider-specific
   settings earlier profiles carried: `include_reasoning`,
   `chat_template_kwargs`, `reasoning_format`, `usage`, `extra_body`,
-  `extra_headers`, and the `instructions` and `text` settings of the
-  earlier ChatGPT profiles. DSPy's error suggests its LiteLLM engine for
-  such a setting; this project does not install it.
+  and the `instructions` and `text` settings of the earlier ChatGPT
+  profiles. DSPy's error suggests its LiteLLM engine for such a setting;
+  this project does not install it. In a sub-model profile such a setting
+  stops the run before the first task.
+- `headers` and `extra_headers` are refused when the profile is loaded, so
+  that a credential in them never reaches the run log.
 - `reasoning_effort = "high"` is an older DSPy spelling of
   `reasoning = { effort = "high" }` and is still taken. The bundled
   profiles use the table.
-- `provider`, `engine`, `async_engine`, `model`, `model_type` and `cache`
-  are refused when the LM is built. They are arguments of `dspy.LM` itself,
+- `provider`, `engine`, `async_engine`, `model`, `model_type`, `cache`,
+  `callbacks`, `finetuning_model`, `launch_kwargs`, `train_kwargs`,
+  `use_developer_role` and `rollout_id` are refused when the profile is
+  loaded. They are arguments of `dspy.LM` itself,
   which would take them without sending anything; `provider` in particular
   is not OpenRouter's routing preference, and `cache` would turn on DSPy's
-  response cache, which runs are always made without.
-- `top_k` is the one known setting that is neither sent nor refused: the
-  Chat Completions wire has no such field, so DSPy drops it and records the
-  fact. The run log lists it under `adaptations` of the `llm.response`
-  event.
+  response cache, which runs are always made without. `base_url` and
+  `api_key` are refused too: they belong under `[lm]`.
+- `top_k` is neither sent nor refused: the Chat Completions wire has no
+  such field, so DSPy drops it and records the fact. The run log lists it
+  under `adaptations` of the `llm.response` or `subllm.response` event.
 - A model id that reads like an OpenAI reasoning model (`o1`, `o3`, `o4`,
   `o5`, `gpt-5` other than the `-chat` models) needs `temperature = 1.0`,
   which is the default, and a token limit of at least 16000 or none. DSPy
@@ -114,6 +127,13 @@ comparing runs:
   the provider's hidden reasoning as the reasoning of the step. Results of
   those four profiles are not comparable with earlier runs. The provider's
   own reasoning is still logged (`response_message.reasoning_content`).
+- A model id for an OpenAI-compatible server is sent as written. LiteLLM
+  removed a provider prefix first, so a user profile with
+  `model = "openai/my-model"`, `"hosted_vllm/my-model"` or
+  `"nvidia_nim/vendor/model"` has to drop it. Keep a prefix only when it is
+  part of the server's own id for the model.
+- `OPENAI_API_KEY` is no longer picked up for a profile without a key. Set
+  `api_key_env = "OPENAI_API_KEY"` where it is wanted.
 - `top_k` is no longer sent (Gemma had 65, Qwen 20).
 - Reasoning is asked for with an explicit effort. The Gemma and Qwen
   profiles had `reasoning = { enabled = true }` and now have
@@ -200,8 +220,11 @@ ChatGPT/Codex via your ChatGPT subscription:
   When the access token is within five minutes of expiry, DSPy refreshes it
   with the stored refresh token and rewrites that file. For the refresh it
   takes a lock under `~/.cache/lm15/locks` (`$XDG_CACHE_HOME` or
-  `$LM15_LOCK_DIR` move it). Earlier versions of rlmbenchy only read the
-  file and never refreshed or rewrote it; that no longer holds.
+  `$LM15_LOCK_DIR` move it). The Codex CLI does not take that lock. If
+  `auth.json` is a symlink, the refresh replaces the link with a regular
+  file and leaves the old login in the file it pointed to. Earlier versions
+  of rlmbenchy only read the file and never refreshed or rewrote it; that no
+  longer holds.
 - `$CODEX_HOME` is ignored: the login is read from `~/.codex/auth.json`
   only. A key is ignored by DSPy too, so `api_key` and `api_key_env` are
   refused for these profiles.
@@ -219,20 +242,22 @@ ChatGPT/Codex via your ChatGPT subscription:
   records that, and the run log lists it under `adaptations` of each
   `llm.response` (`config.seed` / `dropped`).
 - `max_tokens` is refused on the first call, by name: the backend has no
-  output cap and DSPy does not drop one silently. `temperature` and `top_p`
+  output cap and DSPy does not drop one silently. `stop` is refused when the
+  LM is built and on a call: DSPy would cut the answer itself and lose its
+  usage record, which is how a failed response looks. `temperature` and `top_p`
   are sent as written, and the backend has rejected them, so leave them
   out. No default temperature is filled in for these profiles.
 - A response that ends in `response.failed` is a failed call. DSPy 3.5.0
   returns such a stream as an answer with no text and no usage record, so
-  `build_lm` returns a thin `dspy.LM` subclass (`SubscriptionLM`) that
-  raises `dspy.LMProviderError` for a response without usage. The run log
+  the `dspy.LM` subclass `build_lm` returns (`ProfileLM`) raises
+  `dspy.LMProviderError` for a response without usage. The run log
   shows an `llm.error`, and the task stops with that error instead of
   counting a parse failure. The reason the backend gave is not available.
 - No cost is logged: a subscription call has no price.
 - A user profile written for the earlier transport
   (`api_base = "https://chatgpt.com/backend-api/codex"`,
   `model = "chatgpt/..."`, `transport = "chatgpt_responses"`) no longer
-  loads: `transport` is an unknown `[lm]` setting. Copy a bundled profile.
+  loads. The error names the new form. Copy a bundled profile.
 
 OpenRouter `gpt-oss-20b` and `gpt-oss-120b` (`_high`):
 

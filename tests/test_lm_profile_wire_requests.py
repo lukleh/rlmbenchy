@@ -26,6 +26,7 @@ from tests.lm_profile_checks import PROFILE_PATHS
 from tests.lm_wire import (
     CODEX_ACCOUNT_ID,
     PROVIDER_REASONING,
+    FakeResponse,
     NativeWire,
     system_text,
 )
@@ -409,7 +410,6 @@ def test_reasoning_can_be_turned_off(wire: NativeWire) -> None:
         {"reasoning_format": "deepseek"},
         {"usage": {"include": True}},
         {"extra_body": {"transforms": []}},
-        {"extra_headers": {"X-Title": "rlmbenchy"}},
         {"no_such_setting": 1},
     ],
     ids=lambda setting: next(iter(setting)),
@@ -750,3 +750,117 @@ def test_only_transient_failures_are_retried(
         lm("hello")
 
     assert len(failing_provider.bodies) == requests
+
+
+def test_token_limit_under_its_other_name_builds_an_openai_reasoning_model(
+    wire: NativeWire,
+) -> None:
+    """`dspy.LM` raises a bare TypeError for `max_completion_tokens` here."""
+    lm = build_lm(
+        api_base="https://openrouter.ai/api/v1",
+        model="openrouter/openai/gpt-5.5",
+        api_key="test-key",
+        request_kwargs={"max_completion_tokens": 20000},
+    )
+
+    lm("hello")
+
+    body = wire.bodies[0]
+    assert body.get("max_tokens", body.get("max_completion_tokens")) == 20000
+
+
+@pytest.mark.parametrize("endpoint", [_OPENROUTER, _LOCAL_SERVER], ids=["or", "local"])
+@pytest.mark.parametrize("choices", [{"choices": []}, {"choices": None}, {}])
+def test_answer_without_choices_is_a_failed_call(
+    endpoint: dict[str, str],
+    choices: dict[str, Any],
+    wire: NativeWire,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """DSPy reads such a body as an empty answer, which would be scored as
+    the model's own."""
+    body = {"id": "x", "object": "chat.completion", "model": "m", **choices}
+    monkeypatch.setattr(
+        wire, "respond", lambda _: FakeResponse(200, json.dumps(body).encode())
+    )
+    lm = build_lm(api_key="test-key", num_retries=0, **endpoint)
+    callback, records = _request_log()
+
+    with (
+        dspy.context(callbacks=[callback]),
+        pytest.raises(dspy.LMServerError, match="without any choices"),
+    ):
+        lm("hello")
+
+    assert len(_events(records, "llm.error")) == 1
+    assert _events(records, "llm.response") == []
+
+
+@pytest.mark.parametrize("endpoint", [_OPENROUTER, _LOCAL_SERVER], ids=["or", "local"])
+def test_empty_answer_with_a_choice_is_still_an_answer(
+    endpoint: dict[str, str], wire: NativeWire
+) -> None:
+    wire.answer = lambda _: ""
+
+    assert build_lm(api_key="test-key", **endpoint)("hello") is not None
+
+
+def test_nvidia_calls_are_logged_under_the_profile_model(wire: NativeWire) -> None:
+    """`openai/` is the wire format `build_lm` picks, not who runs the model."""
+    stem = "model-nvidia-nemotron-3.5-super-vl-120b-a12b"
+    callback, records = _request_log()
+
+    with dspy.context(callbacks=[callback]):
+        _build(_PROFILES[stem])("hello")
+
+    for kind in ("llm.request", "llm.response"):
+        (event,) = _events(records, kind)
+        assert event["data"]["model"] == _PROFILES[stem].model
+    providers = {
+        record["attributes"]["gen_ai.provider.name"]
+        for record in records
+        if "gen_ai.provider.name" in record.get("attributes", {})
+    }
+    assert providers == {"nvidia"}
+
+
+def test_candidates_with_a_withheld_count_are_summed_in_full(
+    wire: NativeWire, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """DSPy withholds the output count of the second candidate and sums the
+    rest, which looks complete."""
+    plain = {"prompt_tokens": 5, "completion_tokens": 3, "total_tokens": 8}
+    usages = iter(
+        [plain, {**plain, "completion_tokens_details": {"reasoning_tokens": 4}}]
+    )
+    respond = wire.respond
+
+    def _respond(request: Any) -> FakeResponse:
+        wire.usage = next(usages)
+        return respond(request)
+
+    monkeypatch.setattr(wire, "respond", _respond)
+    callback, records = _request_log()
+
+    with dspy.context(callbacks=[callback]):
+        build_lm(api_key="test-key", **_OPENROUTER)("hello", n=2)
+
+    (response,) = _events(records, "llm.response")
+    assert response["stats"]["prompt_tokens"] == 10
+    assert response["stats"]["generated_tokens"] == 6
+    assert response["stats"]["total_tokens"] == 16
+
+
+def test_sub_model_response_log_says_what_dspy_dropped(
+    wire: NativeWire, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lm = build_lm(api_key="test-key", request_kwargs={"top_k": 20}, **_OPENROUTER)
+    callback, records = _request_log()
+    monkeypatch.setattr(callback, "_inside_repl", lambda: True)
+
+    with dspy.context(callbacks=[callback]):
+        lm("hello")
+
+    (response,) = _events(records, "subllm.response")
+    (adaptation,) = response["data"]["adaptations"]
+    assert adaptation["field"] == "config.top_k"

@@ -6,9 +6,10 @@ from pathlib import Path
 
 import dspy
 import pytest
+from dspy.lm15 import Config, Message, Request
 
 from rlmbenchy.lm_config import parse_lm_config
-from rlmbenchy.rlm.lm import SubscriptionLM, build_lm, resolve_model_api_key
+from rlmbenchy.rlm.lm import ProfileLM, build_lm, resolve_model_api_key
 from rlmbenchy.workbench.config import load_lm_profile
 from tests.lm_wire import (
     NativeWire,
@@ -226,7 +227,7 @@ def test_build_lm_refuses_an_api_base_for_a_subscription_model_before_building(
     def _no_lm(*args: object, **kwargs: object) -> None:
         raise AssertionError("an LM was built")
 
-    monkeypatch.setattr("rlmbenchy.rlm.lm.SubscriptionLM", _no_lm)
+    monkeypatch.setattr("rlmbenchy.rlm.lm.ProfileLM", _no_lm)
     monkeypatch.setattr(dspy, "LM", _no_lm)
 
     with pytest.raises(ValueError, match="subscription token"):
@@ -294,7 +295,7 @@ def test_build_lm_needs_an_api_base_for_a_model_dspy_does_not_route() -> None:
 def test_build_lm_sends_a_subscription_model_to_dspy_as_written() -> None:
     lm = _subscription_lm(reasoning={"effort": "high"})
 
-    assert isinstance(lm, SubscriptionLM)
+    assert isinstance(lm, ProfileLM)
     assert lm.model == _SUBSCRIPTION_MODEL
     assert lm.engine == "lm15"
     assert lm.kwargs["reasoning"] == {"effort": "high"}
@@ -377,10 +378,10 @@ _FAILED_STREAMS = [
 def test_dspy_returns_a_failed_response_as_an_empty_answer(
     native_wire: NativeWire,
 ) -> None:
-    """The DSPy 3.5.0 behaviour `SubscriptionLM` exists for: a stream that
+    """The DSPy 3.5.0 behaviour `ProfileLM` exists for: a stream that
     ends in `response.failed` comes back as an answer with no text and no
     usage. When this test fails, DSPy reports the failure itself and the
-    check in `SubscriptionLM.update_history` can go."""
+    check in `ProfileLM.update_history` can go."""
     native_wire.stream_events = lambda model: [
         responses_created(model),
         responses_failed(model),
@@ -486,3 +487,54 @@ def test_task_run_records_a_response_without_usage_as_an_lm_error(
     (error,) = [event for event in events if event["event_type"] == "llm.error"]
     assert error["data"]["error_type"] == "LMProviderError"
     assert StopReason.PARSE_FAILURE.value not in str(events)
+
+
+@pytest.mark.usefixtures("codex_home")
+@pytest.mark.parametrize("how", ["call", "acall"])
+@pytest.mark.parametrize(
+    ("api_base", "model"),
+    [
+        ("https://openrouter.ai/api/v1", "openrouter/openai/gpt-oss-20b"),
+        ("http://127.0.0.1:8001/v1", "gpt-oss-20b"),
+    ],
+)
+def test_copy_to_a_subscription_model_keeps_the_token_from_the_old_address(
+    api_base: str, model: str, how: str, native_wire: NativeWire
+) -> None:
+    lm = build_lm(api_base=api_base, model=model, api_key="key-123")
+    copied = lm.copy(model=_SUBSCRIPTION_MODEL)
+
+    with pytest.raises(ValueError, match="subscription token"):
+        if how == "call":
+            copied("hello")
+        else:
+            asyncio.run(copied.acall("hello"))
+
+    assert native_wire.urls == []
+
+
+@pytest.mark.usefixtures("codex_home")
+@pytest.mark.parametrize("how", ["build", "call", "acall", "copy", "request"])
+def test_subscription_model_takes_no_stop_sequence(
+    how: str, native_wire: NativeWire
+) -> None:
+    """DSPy cuts the answer itself on this route and loses the usage record,
+    so a good answer would be reported as a failed response."""
+    with pytest.raises(ValueError, match="takes no stop sequence"):
+        if how == "build":
+            _subscription_lm(stop=["END"])
+        elif how == "call":
+            _subscription_lm()("hello", stop=["END"])
+        elif how == "acall":
+            asyncio.run(_subscription_lm().acall("hello", stop=["END"]))
+        elif how == "copy":
+            _subscription_lm().copy(stop=["END"])("hello")
+        else:
+            request = Request(
+                model=_SUBSCRIPTION_MODEL,
+                messages=(Message.user("hello"),),
+                config=Config(stop=("END",)),
+            )
+            _subscription_lm()(request)
+
+    assert native_wire.urls == []

@@ -103,6 +103,10 @@ def build_adapter(mode: str | None) -> dspy.Adapter:
     return dspy.JSONAdapter()
 
 
+def _logged_model(lm: Any) -> str | None:
+    return getattr(lm, "logged_model", None) or getattr(lm, "model", None)
+
+
 def _logged_request_options(
     lm: Any, raw_prompt: Any, call_options: dict[str, Any]
 ) -> dict[str, Any]:
@@ -269,7 +273,7 @@ class LMLoggingCallback(BaseCallback):
                     "parent_call_id": parent_call_id,
                     "data": {
                         "tool_name": tool_name,
-                        "model": getattr(instance, "model", None),
+                        "model": _logged_model(instance),
                         "prompt": prompt,
                         "request_kwargs": safe_kwargs,
                     },
@@ -280,7 +284,7 @@ class LMLoggingCallback(BaseCallback):
         else:
             # Main LM call
             provider_request: dict[str, Any] = {
-                "model": getattr(instance, "model", None),
+                "model": _logged_model(instance),
                 "messages": payload_messages,
             }
             if prompt is not None:
@@ -293,7 +297,7 @@ class LMLoggingCallback(BaseCallback):
                     "call_id": call_id,
                     "data": {
                         "request_index": self._request_index,
-                        "model": getattr(instance, "model", None),
+                        "model": _logged_model(instance),
                         "prompt": prompt,
                         "messages": payload_messages,
                         "request_kwargs": safe_kwargs,
@@ -326,7 +330,7 @@ class LMLoggingCallback(BaseCallback):
             error_data: dict[str, Any] = {
                 "error_type": type(exception).__name__,
                 "error_message": str(exception),
-                "model": getattr(lm, "model", None),
+                "model": _logged_model(lm),
             }
             error_stats: dict[str, Any] = {}
             if elapsed_ms is not None:
@@ -362,6 +366,8 @@ class LMLoggingCallback(BaseCallback):
         cost_usd = extract_cost(response, history_entry)
         response_dict = _response_to_dict(response) if response is not None else {}
         response_preview = extract_preview(response, outputs)
+        # Settings DSPy changed or dropped on the way to this provider.
+        adaptations = _adaptations_to_dicts(history_entry)
 
         if is_sub:
             # Sub-LLM response
@@ -375,13 +381,15 @@ class LMLoggingCallback(BaseCallback):
                 "call_id": call_id,
                 "data": {
                     "tool_name": self._enclosing_tool_name(),
-                    "model": getattr(lm, "model", None),
+                    "model": _logged_model(lm),
                     "response": response_preview,
                     "provider_response": _redact_sensitive(response_dict),
                 },
                 "stats": sub_stats,
                 "summary": {},
             }
+            if adaptations:
+                sub_event["data"]["adaptations"] = adaptations
             if parent_call_id:
                 sub_event["parent_call_id"] = parent_call_id
             self._emit(sub_event)
@@ -390,7 +398,7 @@ class LMLoggingCallback(BaseCallback):
         # Main LM response
         response_data: dict[str, Any] = {
             "request_index": request_index,
-            "model": getattr(lm, "model", None),
+            "model": _logged_model(lm),
             "provider_response": _redact_sensitive(response_dict),
             "response_text": response_preview,
         }
@@ -420,9 +428,7 @@ class LMLoggingCallback(BaseCallback):
         finish_reason = extract_finish_reason(response)
         if finish_reason is not None:
             response_data["finish_reason"] = finish_reason
-        adaptations = _adaptations_to_dicts(history_entry)
         if adaptations:
-            # Settings DSPy changed or dropped on the way to this provider.
             response_data["adaptations"] = adaptations
         if cost_usd is not None:
             response_stats["cost_usd"] = round(cost_usd, 8)

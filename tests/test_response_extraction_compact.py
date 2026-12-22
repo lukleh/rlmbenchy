@@ -216,7 +216,7 @@ def test_extract_cost_none_for_cache_hit() -> None:
 def test_extract_cost_sums_every_candidate() -> None:
     responses = (
         _response(provider_data=_openrouter_body()),
-        _response(),
+        _response(provider_data=_openrouter_body(cost=0.0)),
         _response(provider_data=_openrouter_body()),
     )
 
@@ -581,3 +581,10 @@ def test_prompt_and_messages_for_canonical_request() -> None:
             {"role": "assistant", "content": "hi"},
         ],
     )
+
+
+def test_extract_cost_is_unknown_when_a_candidate_reports_none() -> None:
+    """The rest would pass for the cost of the whole call."""
+    responses = (_response(provider_data=_openrouter_body()), _response())
+
+    assert extract_cost(responses) is None

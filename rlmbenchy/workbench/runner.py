@@ -27,6 +27,7 @@ from rlmbenchy.rlm import (
     run_task,
 )
 from rlmbenchy.rlm.lm import build_lm as build_runtime_lm
+from rlmbenchy.rlm.lm import refuse_unsendable_settings
 from rlmbenchy.rlm.repl import (
     DockerReplRuntime,
     LocalProcessReplRuntime,
@@ -119,12 +120,16 @@ def _build_sub_lm(
         api_key_env=lm.api_key_env,
         api_key_override=None,
     )
-    return build_runtime_lm(
+    sub_lm = build_runtime_lm(
         api_base=lm.api_base,
         model=lm.model,
         api_key=api_key,
         request_kwargs=request_params,
     )
+    # Before the first task: inside a run the failure would only reach the
+    # main model's code, and the task could still be scored as finished.
+    refuse_unsendable_settings(sub_lm)
+    return sub_lm
 
 
 def _build_runtime(

@@ -24,12 +24,12 @@ Where DSPy appears today (updated for DSPy 3.5.0):
 - `rlmbenchy/rlm/signatures.py` — builds signatures dynamically via
   `dspy.make_signature`, `dspy.InputField`, `dspy.OutputField`.
 - `rlmbenchy/rlm/lm.py` — `build_lm()` returns `dspy.LM` instances on
-  DSPy's native engine, named explicitly (`engine="lm15"`). The OpenRouter,
-  NVIDIA and local profiles are plain `dspy.LM` objects; see "Plain DSPy
-  for OpenRouter, NVIDIA and local profiles" below. The ChatGPT
-  subscription profiles are `SubscriptionLM`, a `dspy.LM` subclass with two
-  checks, on DSPy's `openai-codex` route; see "DSPy's built-in route for
-  the ChatGPT subscription profiles". LiteLLM is not installed; see
+  DSPy's native engine, named explicitly (`engine="lm15"`). Every profile
+  gets a `ProfileLM`, a `dspy.LM` subclass that only adds checks: it keeps
+  the ChatGPT subscription token from any other address, and fails a call
+  whose response is an error DSPy reads as an empty answer. See "Plain DSPy
+  for OpenRouter, NVIDIA and local profiles" and "DSPy's built-in route for
+  the ChatGPT subscription profiles" below. LiteLLM is not installed; see
   "No LiteLLM dependency".
 - `rlmbenchy/rlm/runtime.py` — `build_adapter()` always returns an explicit
   `dspy.ChatAdapter`, `dspy.JSONAdapter`, or `dspy.XMLAdapter`;
@@ -47,7 +47,7 @@ swaps it for a provider's native reasoning.
 ## What We Actually Use
 
 - **Used**: `dspy.Module` (base class for `RLM`), `dspy.Signature`
-  (+builder), `dspy.LM` (+a two-check subclass for the ChatGPT route),
+  (+builder), `dspy.LM` (+a subclass that only adds checks),
   `dspy.Tool`, `dspy.Predict`, `dspy.Prediction`, `dspy.ChatAdapter`,
   `dspy.JSONAdapter`, `dspy.XMLAdapter`, `BaseCallback` (for logging),
   `CodeInterpreter` / `FinalOutput` / `REPLHistory` / `REPLEntry` (REPL
@@ -94,9 +94,11 @@ swaps it for a provider's native reasoning.
   - `tests/conftest.py`: `dspy._vendor.lm15.auth.CODEX_CLI_AUTH_PATH`. DSPy
     works out the path of the Codex login at import, so the tests point it
     at a temporary directory there.
-  `rlmbenchy/rlm/lm.py` and `rlmbenchy/rlm/_response_extraction.py` import
-  only public names (`dspy`, `dspy.lm15`).
-- `SubscriptionLM` leans on one DSPy behaviour that is not documented as a
+  - `rlmbenchy/rlm/lm.py`: `build_request`, `select_backend` and
+    `LM15Engine`, to check the settings of a sub-model without a request.
+  `rlmbenchy/rlm/_response_extraction.py` imports only public names
+  (`dspy.lm15`).
+- `ProfileLM` leans on one DSPy behaviour that is not documented as a
   contract: `update_history` is called once for every call, before the call
   returns and inside the callbacks. See the section on the ChatGPT route.
 - Signature-builder ceremony: callers use `build_task_signature()` which
@@ -197,20 +199,25 @@ What DSPy now owns, and how it differs from our transport:
 What we add, in `rlmbenchy/rlm/lm.py` and the profile loader:
 
 - An `api_base` for an `openai-codex:` model is refused: by the loader, by
-  `build_lm` before an LM exists, and by `SubscriptionLM` on a call or a
-  copy. DSPy sends the subscription token to whatever address it is given.
+  `build_lm` before an LM exists, and by `ProfileLM` on a call or a copy,
+  including a copy of another profile's LM made with an `openai-codex:`
+  model. DSPy sends the subscription token to whatever address it is given.
   The loader's default `api_base` and default temperature are not applied
   to these profiles, and `api_key` / `api_key_env` are refused because DSPy
   would ignore them.
 - A response without a usage record is a failed call. DSPy 3.5.0 returns a
   stream that ends in `response.failed` as a finished answer with no text
   and empty usage; `tests/test_dspy_lm_auth.py` pins that behaviour so that
-  a DSPy fix is noticed. `SubscriptionLM.update_history` raises
+  a DSPy fix is noticed. `ProfileLM.update_history` raises
   `dspy.LMProviderError` for such a response. The hook runs inside the
   call, so the callbacks log an `llm.error`, the adapters do not retry in
   JSON format, and the run loop stops with the error instead of counting a
-  parse failure. The check is not a custom engine: the engine, the route
-  and the retries stay DSPy's. It does not run while
+  parse failure. The check is not a custom engine: the engine and the route
+  stay DSPy's. It runs after DSPy's retries, so `num_retries` does not cover
+  this failure; the earlier transport did retry it. The same hook raises
+  `dspy.LMServerError` for a Chat Completions answer without `choices`. An
+  answer DSPy cuts at a `stop` sequence would lack usage too, so `stop` is
+  refused on the ChatGPT route. The check does not run while
   `dspy.settings.disable_history` is set, which nothing here does, and its
   `acall` path is not covered by an offline test.
 
@@ -280,7 +287,9 @@ A failed call differs in three ways:
 - The `error_type` of an `llm.error` event is DSPy's class name
   (`LMRateLimitError`, `LMInvalidRequestError`, `LMAuthError`, …) where it
   was LiteLLM's (`RateLimitError`, `BadRequestError`,
-  `AuthenticationError`, …).
+  `AuthenticationError`, …). On the native engine an error inside a
+  200 response with a numeric code is always `LMServerError`, a rate limit
+  or a rejected request included, and is retried as one.
 
 An answered call differs in three ways:
 
@@ -393,7 +402,7 @@ Reasons:
 Come back to this decision if any of these happen:
 
 - DSPy changes or drops its `openai-codex` route, or the `update_history`
-  hook `SubscriptionLM` relies on.
+  hook `ProfileLM` relies on.
 - A DSPy dependency upgrade becomes blocking (transitive conflicts
   with another critical library).
 - We need a feature DSPy actively resists (e.g. a new transport shape
