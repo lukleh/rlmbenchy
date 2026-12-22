@@ -538,3 +538,40 @@ def test_subscription_model_takes_no_stop_sequence(
             _subscription_lm()(request)
 
     assert native_wire.urls == []
+
+
+@pytest.mark.parametrize(
+    "api_base",
+    [
+        "http://127.0.0.1:4000/v1",
+        "https://proxy.example/openrouter.ai/v1",
+        "https://openrouter.ai.example/v1",
+    ],
+)
+def test_openrouter_key_is_not_sent_to_another_host(
+    api_base: str, monkeypatch: pytest.MonkeyPatch, native_wire: NativeWire
+) -> None:
+    """Without a key DSPy takes OPENROUTER_API_KEY, whatever the address."""
+    monkeypatch.setenv("OPENROUTER_API_KEY", "openrouter-key")
+    model = "openrouter/openai/gpt-oss-20b"
+    api_key = resolve_model_api_key(api_base=api_base)
+
+    assert api_key == ""
+    with pytest.raises(ValueError, match="needs a key of its own"):
+        build_lm(api_base=api_base, model=model, api_key=api_key)
+
+    # A profile can still name a key for that address.
+    build_lm(api_base=api_base, model=model, api_key="proxy-key")("hello")
+    assert native_wire.headers[0]["authorization"] == "Bearer proxy-key"
+
+
+@pytest.mark.parametrize(
+    "api_base",
+    ["https://openrouter.ai/api/v1", "https://eu.openrouter.ai/api/v1"],
+)
+def test_openrouter_key_is_sent_to_openrouter(
+    api_base: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OPENROUTER_API_KEY", "openrouter-key")
+
+    assert resolve_model_api_key(api_base=api_base) == "openrouter-key"

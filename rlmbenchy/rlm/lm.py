@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from typing import Any
+from urllib.parse import urlsplit
 
 import dspy
 from dspy.clients.backend_selection import select_backend
@@ -175,6 +176,12 @@ def refuse_unsendable_settings(lm: dspy.LM) -> None:
         engine.close()
 
 
+def _is_openrouter_address(api_base: str | None) -> bool:
+    address = str(api_base or "").strip().lower()
+    host = urlsplit(address if "://" in address else f"//{address}").hostname or ""
+    return host == "openrouter.ai" or host.endswith(".openrouter.ai")
+
+
 def load_openrouter_api_key() -> str:
     return str(resolve_openrouter_api_key() or "").strip()
 
@@ -205,7 +212,7 @@ def resolve_model_api_key(
             f"Missing model API key in environment variable {env_name!r}."
         )
 
-    if "openrouter.ai" in str(api_base or "").strip().lower():
+    if _is_openrouter_address(api_base):
         openrouter_key = load_openrouter_api_key()
         if openrouter_key:
             return openrouter_key
@@ -265,6 +272,18 @@ def build_lm(
         # key DSPy names the environment variable it looked in.
         if api_key:
             kwargs["api_key"] = api_key
+        address = kwargs.get("api_base")
+        if (
+            address
+            and not kwargs.get("api_key")
+            and not _is_openrouter_address(address)
+        ):
+            raise ValueError(
+                f"{model!r} at {address!r} needs a key of its own: DSPy would send "
+                "OPENROUTER_API_KEY to that address. Set lm.api_key or "
+                'lm.api_key_env; api_key_env = "OPENROUTER_API_KEY" sends that '
+                "key there on purpose."
+            )
         return ProfileLM(model, **kwargs)
     if not kwargs.get("api_base"):
         raise ValueError(

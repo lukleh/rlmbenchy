@@ -47,7 +47,9 @@ inline `[sub_lm]` block), not inside the LM profile itself.
 Where a profile's requests go:
 
 - `openrouter/<vendor>/<model>` is a provider DSPy knows. `build_lm` hands
-  the model to `dspy.LM` as written.
+  the model to `dspy.LM` as written. With an `api_base` other than
+  OpenRouter's it needs `api_key` or `api_key_env`: `OPENROUTER_API_KEY` is
+  not sent to another host unless the profile names it.
 - Any other model with an `api_base` is the id of a model on an
   OpenAI-compatible Chat Completions server (NVIDIA NIM, llama.cpp, vLLM,
   ...). `build_lm` builds `dspy.LM("openai/<model as written>",
