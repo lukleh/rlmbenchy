@@ -476,9 +476,21 @@ class VerbosePrinter:
                     )
                 ),
             ),
-            ("price", _format_usd(pricing_summary.get("total_cost_usd"))),
-            ("total_tokens", _format_integer(usage_summary.get("total_tokens"))),
-            ("avg_tokens_per_s", avg_tokens_per_s),
+            ("unscored", summary.get("unscored_count")),
+            ("not_completed", summary.get("not_completed_count")),
+            (
+                "price",
+                _format_usd(pricing_summary.get("total_cost_usd"))
+                if pricing_summary
+                else None,
+            ),
+            (
+                "total_tokens",
+                _format_integer(usage_summary.get("total_tokens"))
+                if usage_summary
+                else None,
+            ),
+            ("avg_tokens_per_s", avg_tokens_per_s if usage_summary else None),
             ("elapsed_s", summary.get("elapsed_s")),
             ("batch_report", payload.get("batch_report")),
         ]

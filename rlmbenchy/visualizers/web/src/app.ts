@@ -140,8 +140,10 @@ interface BatchSummary {
     finalization_rate?: number;
     finalized_count?: number;
     n_tasks?: number;
+    not_completed_count?: number;
     scored_count?: number;
     tasks_with_exec_error?: number;
+    unscored_count?: number;
   };
   usage_summary?: UsageSummary;
   workload?: string;
@@ -368,7 +370,15 @@ function renderBatch(run: RunPayload): void {
   const cards: Array<{ label: string; value: string }> = [
     { label: "Tasks", value: fmtInt(bs.n_tasks) },
     { label: "Finalized", value: `${fmtInt(bs.finalized_count)} (${fmtPct(bs.finalization_rate)})` },
-    { label: "Correct", value: bs.correctness_rate != null ? fmtPct(bs.correctness_rate) : "n/a" },
+    {
+      label: "Correct",
+      value:
+        bs.correctness_rate != null
+          ? `${fmtInt(bs.correct_count)} of ${fmtInt(bs.scored_count)} (${fmtPct(bs.correctness_rate)})`
+          : "not scored",
+    },
+    { label: "Unscored", value: fmtInt(bs.unscored_count) },
+    { label: "Not completed", value: fmtInt(bs.not_completed_count) },
     { label: "Errors", value: fmtInt(bs.tasks_with_exec_error) },
     { label: "Elapsed", value: bs.elapsed_s != null ? fmtMs(Math.round(bs.elapsed_s * 1000)) : "n/a" },
   ];

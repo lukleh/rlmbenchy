@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import re
+import unicodedata
+from datetime import UTC, datetime
 from typing import Any
 
 _PAIR_PATTERN = re.compile(r"\(\s*([^,\s()]+)\s*,\s*([^,\s()]+)\s*\)")
@@ -69,6 +71,156 @@ def _one_of_values(expected: dict[str, Any]) -> list[Any] | None:
     return None
 
 
+_DASHES = str.maketrans(
+    dict.fromkeys("\u2010\u2011\u2012\u2013\u2014\u2015\u2212", "-")
+)
+_FREE_TEXT_LEAD_IN = re.compile(
+    r"^\W*(?:the |my )?(?:final |exact |correct )*answer[\s*]*(?:is\b|:)[\s:*]*",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+# A minus directly before a number, as in "-5", "-.5" or "-$5". "- 5" is not
+# one, because it is how a list item starts.
+_MINUS_SIGN = re.compile(r"(?<!\w)-(?=[$\u00a3\u00a5\u20ac]?\.?\d)")
+_INNER_APOSTROPHE = re.compile(r"(?<=\w)['\u2018\u2019](?=\w)")
+_INITIAL_DOT = re.compile(r"\b([^\W\d_])\.\s?(?=[^\W\d_]\b)")
+
+
+def _normalize_free_text(text: str) -> str:
+    """Drop case, accents, sentence punctuation and a leading article.
+
+    Apostrophes inside words and the dots of initials vanish, so ``O'Brien``
+    equals ``OBrien`` and ``U.S.A.`` equals ``USA``.
+
+    Whatever can change the meaning stays: signs, units and symbols, and
+    punctuation inside a number, such as the point in ``1.5``.
+    """
+    decomposed = unicodedata.normalize("NFD", text.translate(_DASHES).casefold())
+    chars = [char for char in decomposed if not "\u0300" <= char <= "\u036f"]
+    value = re.sub(r"(?<=\d),(?=\d{3}(?!\d))", "", "".join(chars))
+    value = _INNER_APOSTROPHE.sub("", value)
+    value = _INITIAL_DOT.sub(r"\1", value)
+    # U+2212 is a symbol, not punctuation, so the loop below keeps it.
+    value = _MINUS_SIGN.sub("\u2212", value)
+
+    kept: list[str] = []
+    for index, char in enumerate(value):
+        if unicodedata.category(char).startswith("P") and char not in "%#&":
+            before = value[index - 1 : index]
+            in_number = value[index + 1 : index + 2].isdigit() and (
+                before.isdigit() or (char == "." and not before.isalnum())
+            )
+            if not in_number:
+                char = " "
+        kept.append(char)
+    normalized = " ".join("".join(kept).replace("&", " and ").split())
+    return re.sub(r"^(?:the|an?) (?=\S)", "", normalized)
+
+
+def _free_text_matches(answer_text: str, target_text: str) -> bool:
+    target = _normalize_free_text(target_text)
+    if not target:
+        return answer_text.strip() == target_text.strip()
+    if _normalize_free_text(answer_text) == target:
+        return True
+    lead_ins = list(_FREE_TEXT_LEAD_IN.finditer(answer_text))
+    if not lead_ins:
+        return False
+    # A label such as "Exact Answer:" beats "the answer is", which can also start
+    # an ordinary sentence. The last one of the stronger kind counts.
+    labels = [match for match in lead_ins if ":" in match.group()]
+    stated_from = (labels or lead_ins)[-1].end()
+    stated = answer_text[stated_from:].strip().split("\n", 1)[0]
+    return _normalize_free_text(stated) == target
+
+
+_OOLONG_PREFIXES = {"label": "label", "user": "user", "date": "date"}
+_OOLONG_MARKUP = re.compile(r"[*`\"'\[\]\u2018\u2019\u201c\u201d]")
+_OOLONG_RELATION = re.compile(
+    r"\b(?:(more|less) common(?: than)?|(?:the )?(same) frequency(?: as)?)(?!\w)"
+)
+_OOLONG_DATE_FORMATS = {
+    "date": ("%m/%d/%Y", "%Y-%m-%d", "%B %d %Y"),
+    "month_year": ("%B %Y", "%b %Y", "%m/%Y", "%Y-%m"),
+}
+
+
+def _clean_oolong_text(text: str) -> str:
+    return _normalize_text(_OOLONG_MARKUP.sub("", text)).rstrip(". ")
+
+
+def _stated_oolong_answer(answer_text: str, answer_type: str) -> str:
+    """Return what follows the last ``Label:``/``Answer:`` style prefix."""
+    prefix = _OOLONG_PREFIXES.get(answer_type, "answer")
+    text = _OOLONG_MARKUP.sub("", answer_text)
+    stated = re.split(rf"\b(?:answer|{prefix})\s*:", text, flags=re.IGNORECASE)
+    if len(stated) > 1:
+        text = stated[-1].strip().split("\n", 1)[0]
+    return _clean_oolong_text(text)
+
+
+def _oolong_relation(text: str, *, subject: str, reference: str) -> str | None:
+    """Read ``[subject is] more common than [reference]``, in either direction."""
+    matches = list(_OOLONG_RELATION.finditer(text))
+    if len(matches) != 1:
+        return None
+    match = matches[0]
+    relation = match.group(1) or match.group(2)
+    left = re.sub(r"\s*\b(?:is|was)$", "", text[: match.start()].strip())
+    right = text[match.end() :].strip()
+    if left in ("", subject) and right in ("", reference):
+        return relation
+    if reference and left == reference and right in ("", subject):
+        return {"more": "less", "less": "more"}.get(relation, relation)
+    return None
+
+
+def _oolong_value(text: str, expected: dict[str, Any]) -> str | None:
+    """Reduce cleaned text to a comparable value, or None if it is not one."""
+    answer_type = str(expected.get("answer_type") or "")
+    if answer_type == "comparison":
+        return _oolong_relation(
+            text,
+            subject=_clean_oolong_text(str(expected.get("subject") or "")),
+            reference=_clean_oolong_text(str(expected.get("reference") or "")),
+        )
+    if answer_type in ("numeric", "user"):
+        if answer_type == "user":
+            text = re.sub(r"^user\s+(?:id\s+)?", "", text)
+        if re.fullmatch(r"-?\d+(?:\.0+)?|-?\d{1,3}(?:,\d{3})+(?:\.0+)?", text):
+            return str(int(text.split(".")[0].replace(",", "")))
+        return None
+    if answer_type in _OOLONG_DATE_FORMATS:
+        for date_format in _OOLONG_DATE_FORMATS[answer_type]:
+            try:
+                parsed = datetime.strptime(text.replace(",", ""), date_format).replace(
+                    tzinfo=UTC
+                )
+            except ValueError:
+                continue
+            return parsed.date().isoformat()
+        return None
+    return text or None
+
+
+def _score_oolong(answer_text: str, expected: dict[str, Any]) -> tuple[bool, str]:
+    answer_type = str(expected.get("answer_type") or "")
+    targets = {
+        _oolong_value(_clean_oolong_text(str(value)), expected)
+        for value in expected.get("values") or []
+    }
+    if not targets or None in targets:
+        raise ValueError(f"Unusable OOLONG gold answer: {expected!r}")
+    stated = _stated_oolong_answer(answer_text, answer_type)
+    # Several gold labels are a tie: any of them is right, and so is a list of
+    # them. One label outside the tie makes the answer wrong.
+    parts = stated.split(",") if answer_type == "label" else [stated]
+    observed = [_oolong_value(part.strip(), expected) for part in parts]
+    ok = all(value in targets for value in observed)
+    return ok, f"observed={observed!r}, targets={sorted(map(str, targets))!r}"
+
+
 def score_answer(
     answer: str | None, expected: dict[str, Any] | None
 ) -> tuple[float, bool, str]:
@@ -100,6 +252,19 @@ def score_answer(
         target = _normalize_text(str(expected.get("value") or ""))
         ok = observed == target
         return (100.0 if ok else 0.0), ok, f"observed={observed!r}, target={target!r}"
+
+    if kind == "normalized":
+        target_text = str(expected.get("value") or "")
+        ok = _free_text_matches(answer_text, target_text)
+        return (
+            (100.0 if ok else 0.0),
+            ok,
+            f"observed={answer_text!r}, target={target_text!r}",
+        )
+
+    if kind == "oolong":
+        ok, detail = _score_oolong(answer_text, expected)
+        return (100.0 if ok else 0.0), ok, detail
 
     if kind == "contains":
         observed = _normalize_text(answer_text)

@@ -8,6 +8,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
 
+from rlmbenchy.logger.batch_summary import load_batch_summary
 from rlmbenchy.logger.coerce import coerce_int
 from rlmbenchy.logger.coerce import coerce_int_or as _safe_int
 from rlmbenchy.logger.log_files import find_log_files
@@ -923,7 +924,9 @@ def normalize_run(log_path: Path) -> dict[str, Any]:
             "usage_summary": usage_summary,
             "activity_summary": activity_summary,
         },
-        "batch_summary": None,
+        "batch_summary": load_batch_summary(
+            log_path.parent, run_started.get("batch_id")
+        ),
         "tasks": tasks,
         "all_steps": all_steps,
     }

@@ -3,7 +3,10 @@ from pathlib import Path
 import pytest
 
 import rlmbenchy.datahub.workloads.open_subtitles.source as open_subtitles_module
-from rlmbenchy.datahub.workloads.browsecomp_plus.source import browsecomp_row_to_task
+from rlmbenchy.datahub.workloads.browsecomp_plus.source import (
+    browsecomp_row_to_task,
+    decrypt_row,
+)
 from rlmbenchy.datahub.workloads.longbench_codeqa.source import (
     iter_longbench_codeqa_tasks,
     longbench_codeqa_row_to_task,
@@ -18,6 +21,7 @@ from rlmbenchy.datahub.workloads.open_subtitles.source import (
     open_subtitles_row_to_task,
 )
 from rlmbenchy.datahub.workloads.s_niah.source import build_s_niah_synthetic_task
+from tests.browsecomp_encoding import encode_row
 
 
 def test_oolong_pairs_row_to_task() -> None:
@@ -55,6 +59,49 @@ def test_oolong_row_to_task() -> None:
     assert task["task_id"] == "oolong_default_test_row_00000_sample_1"
     assert task["query"] == "Which city is the capital?"
     assert task["expected"]["value"] == "Prague"
+
+
+@pytest.mark.parametrize(
+    ("answer", "answer_type", "values"),
+    [
+        ("['incorrect', 'correct']", "ANSWER_TYPE.LABEL", ["incorrect", "correct"]),
+        ("[41]", "ANSWER_TYPE.NUMERIC", ["41"]),
+        ("[datetime.date(2023, 1, 5)]", "ANSWER_TYPE.DATE", ["2023-01-05"]),
+    ],
+)
+def test_oolong_row_to_task_unwraps_the_gold_list(
+    answer: str, answer_type: str, values: list[str]
+) -> None:
+    row = {"question": "Q?", "answer": answer, "answer_type": answer_type}
+    task = oolong_row_to_task(row, index=0, config="default", split="test")
+    assert task is not None
+    assert task["expected"] == {
+        "kind": "oolong",
+        "answer_type": answer_type.removeprefix("ANSWER_TYPE.").lower(),
+        "values": values,
+    }
+
+
+def test_oolong_row_to_task_reads_the_two_sides_of_a_comparison() -> None:
+    row = {
+        "question": (
+            "Is label 'ham' more common than label 'spam'? Give your final answer "
+            "in the form 'Answer: ham is [X] spam', where [X] is 'more common than'."
+        ),
+        "answer": "['more common than']",
+        "answer_type": "ANSWER_TYPE.COMPARISON",
+    }
+    task = oolong_row_to_task(row, index=0, config="default", split="test")
+    assert task is not None
+    assert task["expected"]["subject"] == "ham"
+    assert task["expected"]["reference"] == "spam"
+
+
+@pytest.mark.parametrize("answer", ["[]", "[41", "[__import__('os').getcwd()]"])
+def test_oolong_row_to_task_refuses_an_unreadable_gold_list(answer: str) -> None:
+    row = {"question": "Q?", "answer": answer}
+    with pytest.raises(ValueError, match="gold answer"):
+        oolong_row_to_task(row, index=0, config="default", split="test")
 
 
 def test_oolong_row_to_task_ignores_sample_id_alias() -> None:
@@ -160,7 +207,32 @@ def test_browsecomp_row_to_task() -> None:
     assert task is not None
     assert task["category"] == "browsecomp_plus"
     assert "[DOC 1]" in task["context"]
-    assert task["expected"]["kind"] == "contains"
+    assert task["expected"] == {"kind": "normalized", "value": "Alice Smith"}
+
+
+def test_browsecomp_decrypt_row_decodes_every_field_but_the_query_id() -> None:
+    plain = {
+        "query_id": "769",
+        "query": "Kdo napsal článek?",
+        "answer": "",
+        "gold_docs": [{"docid": "7", "text": "Long. " * 50, "url": "https://e.test"}],
+        "evidence_docs": [],
+        "negative_docs": None,
+    }
+    assert decrypt_row(encode_row(plain)) == plain
+
+
+def test_browsecomp_decrypt_row_matches_the_dataset_card_script() -> None:
+    # Made-up text encoded with the script on the dataset card.
+    assert decrypt_row({"query": "c1ESh+avbMB2G8zgv8JivLhcgg=="}) == {
+        "query": "Synthetic question?"
+    }
+
+
+@pytest.mark.parametrize("value", ["Plain text?", "Prague12", "Zm9v" * 20])
+def test_browsecomp_decrypt_row_refuses_text_it_cannot_decode(value: str) -> None:
+    with pytest.raises(ValueError, match="'answer' of query_id '769'"):
+        decrypt_row({"query_id": "769", "answer": value})
 
 
 def test_browsecomp_row_to_task_ignores_id_alias() -> None:

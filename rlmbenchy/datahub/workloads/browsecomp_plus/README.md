@@ -28,10 +28,15 @@ The code uses these dataset fields when present:
 - `evidence_docs`
 - `negative_docs`
 
+Every field except `query_id` is stored encoded (base64 and XOR), so that the
+benchmark does not leak into training data. The loader decodes each row with the
+scheme from the dataset card and fails on a row that is not encoded that way.
+Run logs hold the decoded question, answer and documents: do not publish them.
+
 Document fields may be plain strings or objects such as:
 
 ```json
-{"title": "Doc title", "text": "Document text"}
+{"docid": "123", "text": "Document text", "url": "https://example.com"}
 ```
 
 The loader flattens `gold_docs`, `evidence_docs`, and `negative_docs` into one
@@ -45,7 +50,7 @@ Each row becomes one `WorkloadTask` with:
 - `inputs.question`
 - `inputs.query_id`: the canonical task id used by `browsecomp_get_docs`
 - `inputs.docs_total`
-- `answer`: the extracted gold answer text
+- `answer`: the expected answer, `{"kind": "normalized", "value": ...}`
 - `metadata.source_query_id`: the upstream `query_id`
 - `metadata.docs_total`
 
@@ -62,6 +67,17 @@ The full documents are exposed through:
   back to `HF_TOKEN` or `secrets.toml`
 - `max_docs_per_task`: optional cap when preloading docs for a task
 - `max_docs_per_tool_call`: optional cap returned by `browsecomp_get_docs`
+
+## Scoring
+
+The answer must equal the gold answer after dropping case, accents, sentence
+punctuation, apostrophes, the dots of initials, thousands separators and a
+leading article. A lead-in at the start of a line, such as `Exact Answer: ...` or
+`The answer is ...`, is skipped. If there are several, the last label with a
+colon counts, or else the last `The answer is`. Signs, units and decimals count,
+and extra words make the answer wrong. A correct
+answer in other words is therefore still scored as wrong; the upstream
+evaluation uses a model as judge.
 
 ## Notes
 

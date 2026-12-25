@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 import uuid
 from collections.abc import Callable
 from dataclasses import asdict, replace
@@ -17,6 +18,7 @@ from rlmbenchy.datahub.types import WorkloadBundle, WorkloadTask
 from rlmbenchy.datahub.workloads.support.active_task import active_task
 from rlmbenchy.datahub.workloads.support.task_selection import normalize_task_id_filter
 from rlmbenchy.logger import RLMLogger, VerbosePrinter
+from rlmbenchy.logger.batch_summary import build_batch_summary, write_batch_summary
 from rlmbenchy.logger.live_display import LiveStepDisplay
 from rlmbenchy.rlm import (
     RLM,
@@ -297,7 +299,30 @@ def _run_one_task(
     if row_payload is None:
         raise RuntimeError("Task evaluation payload was not produced.")
     printer.print_summary(task_run.loop_result)
-    return row_payload, Path(logger.log_file_path)
+    log_path = Path(logger.log_file_path)
+    row_payload["log_file"] = log_path.name
+    return row_payload, log_path
+
+
+def _report_batch(
+    config: BenchRunConfig,
+    *,
+    batch_id: str,
+    task_total: int,
+    rows: list[dict[str, Any]],
+    elapsed_s: float,
+) -> None:
+    payload = build_batch_summary(
+        batch_id=batch_id,
+        workload=config.workload.name,
+        task_total=task_total,
+        rows=rows,
+        elapsed_s=elapsed_s,
+    )
+    path = write_batch_summary(config.log_dir, payload)
+    VerbosePrinter(enabled=True).print_batch_summary(
+        {**payload, "batch_report": str(path)}
+    )
 
 
 def run_workload(
@@ -326,23 +351,36 @@ def run_workload(
     batch_id = str(uuid.uuid4())[:8]
     task_total = len(tasks)
     last_log_path: Path | None = None
+    rows: list[dict[str, Any]] = []
+    started = time.monotonic()
 
-    for idx, task in enumerate(tasks, start=1):
-        _row, log_path = _run_one_task(
+    try:
+        for idx, task in enumerate(tasks, start=1):
+            row, last_log_path = _run_one_task(
+                config,
+                bundle,
+                task,
+                idx,
+                task_total,
+                seed=effective_seed,
+                repl=effective_repl,
+                sub_lm=sub_lm_instance,
+                batch_id=batch_id,
+                run_config_name=run_config_name,
+                lm_profile_name=lm_profile_name,
+                sub_lm_profile_name=sub_lm_profile_name,
+            )
+            rows.append(row)
+    finally:
+        # Also when a task aborts the batch: the finished tasks still count,
+        # and the summary says how many never completed.
+        _report_batch(
             config,
-            bundle,
-            task,
-            idx,
-            task_total,
-            seed=effective_seed,
-            repl=effective_repl,
-            sub_lm=sub_lm_instance,
             batch_id=batch_id,
-            run_config_name=run_config_name,
-            lm_profile_name=lm_profile_name,
-            sub_lm_profile_name=sub_lm_profile_name,
+            task_total=task_total,
+            rows=rows,
+            elapsed_s=time.monotonic() - started,
         )
-        last_log_path = log_path
 
     assert last_log_path is not None
     return last_log_path
