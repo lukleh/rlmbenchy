@@ -6,6 +6,7 @@ response, each of the public `extract_*` helpers produces a stable value.
 
 from __future__ import annotations
 
+import dataclasses
 from typing import Any
 
 import dspy
@@ -13,6 +14,7 @@ import pytest
 from dspy.lm15 import (
     Adaptation,
     Config,
+    DataPart,
     Message,
     Reasoning,
     Request,
@@ -431,6 +433,31 @@ def test_extract_reasoning_is_the_field_the_adapter_reads(
             id="xml-prose-between-fields",
         ),
         pytest.param("xml", "<reasoning>Add them.</reasoning>", id="xml-without-code"),
+        *(
+            pytest.param("xml", f"<reasoning>Add them.{rest}", id=f"xml-then-{name}")
+            for name, rest in {
+                "code-on-the-line": "<code>print(4)</code>",
+                "chat-marker": "\n[[ ## code ## ]]\nprint(4)",
+                "loose-chat-marker": "\n[[## code ##]]\nprint(4)",
+                "code-fence": "\n```python\nprint(4)\n```",
+                "prose-on-the-line": "</reasoning> Now: <code>print(4)</code>",
+            }.items()
+        ),
+        pytest.param(
+            "chat",
+            "[[ ## reasoning ## ]]\nAdd them.\n<code>\nprint(4)\n</code>",
+            id="chat-then-tag",
+        ),
+        *(
+            pytest.param(
+                "xml", f"{prefix}<reasoning>\nAdd them.", id=f"xml-cut-off-after-{name}"
+            )
+            for name, prefix in {
+                "thinking": "<thinking>\nHm.\n</thinking>\n",
+                "two-thinks": "<think>Hm.</think>\n<think>Well.</think>\n",
+                "think-in-fence": "```xml\n<think>Hm.</think>\n",
+            }.items()
+        ),
         pytest.param(
             "xml",
             '{"reasoning": "Add them.", "code": "print(4)"}',
@@ -513,6 +540,16 @@ def test_extract_reasoning_of_an_answer_the_adapter_refuses(
         pytest.param("xml", '{"reasoning": ' * 100_000, id="nested-xml"),
         pytest.param("json", '{"reasoning": ' + "[" * 100_000, id="nested-json"),
         pytest.param("chat", "", id="empty"),
+        pytest.param(
+            "chat", f"```python\n{_FAKE_JSON}\nprint(42)\n```", id="python-code"
+        ),
+        pytest.param(
+            "xml",
+            f'<think>\nHm.\n<code>\np = """<think>no</think>\n{_FAKE}"""\n</code>',
+            id="think-left-open",
+        ),
+        # Half of a character. Such text cannot be written to the log file.
+        pytest.param("chat", '{"reasoning": "\\ud800', id="json-cut-off-in-escape"),
     ],
 )
 def test_extract_reasoning_ignores_field_names_inside_a_refused_answer(
@@ -535,6 +572,34 @@ def test_extract_reasoning_without_such_a_field_is_the_provider_reasoning() -> N
     assert extract_reasoning(response, build_adapter("xml"), _Answer) == (
         "Inspect the doc first."
     )
+
+
+def test_extract_reasoning_reads_structured_answer() -> None:
+    """DSPy also takes the fields from the data a provider returns as such."""
+    data = {"reasoning": "Add them.", "code": "print(4)"}
+    response = dataclasses.replace(
+        _response(), message=Message(role="assistant", parts=(DataPart(value=data),))
+    )
+
+    assert extract_reasoning(response, build_adapter("json"), _Step) == "Add them."
+
+
+def test_extract_reasoning_reads_dspy_reasoning_type() -> None:
+    class _Typed(dspy.Signature):
+        task: str = dspy.InputField()
+        reasoning: dspy.Reasoning = dspy.OutputField()
+        code: str = dspy.OutputField()
+
+    response = _response(_XML, thinking="hidden provider reasoning")
+
+    assert extract_reasoning(response, build_adapter("xml"), _Typed) == "Add them."
+
+
+def test_extract_reasoning_keeps_a_code_fence_inside_the_field() -> None:
+    reasoning = "Run this:\n```python\nprint(4)\n```\nThen finish."
+    response = _response(f"<reasoning>\n{reasoning}\n</reasoning>\n<code>\nprint(")
+
+    assert extract_reasoning(response, build_adapter("xml"), _Step) == reasoning
 
 
 def test_extract_reasoning_calls_no_dspy_callback() -> None:

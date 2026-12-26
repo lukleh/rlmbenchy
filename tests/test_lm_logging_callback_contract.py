@@ -13,6 +13,10 @@ events.
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 import dspy
@@ -581,25 +585,87 @@ def test_callback_reads_each_answer_with_the_adapter_that_asked(tmp_path) -> Non
     assert _logged_reasoning(events) == [None, "Add them."]
 
 
-def test_callback_keeps_no_adapter_after_the_step(tmp_path) -> None:
-    """A later prompt call must not be read as a step."""
+def test_callback_reads_only_the_answers_an_adapter_asked_for(tmp_path) -> None:
+    """A prompt call is no step, also right after one in the same module."""
     logger, events = _capture_events(tmp_path)
     callback = LMLoggingCallback(logger=logger)
     answer = "<reasoning>Add them.</reasoning><code>print(4)</code>"
     lm = dspy.LM(
         "openai/fake", engine=_ScriptedEngine((TextPart(text=answer),)), cache=False
     )
+    adapter = build_adapter("xml")
 
-    with dspy.context(lm=lm, adapter=build_adapter("xml"), callbacks=[callback]):
+    class _Module(dspy.Module):
+        def forward(self) -> None:
+            adapter(lm, {}, _Step, [], {"task": "solve: 2+2"})
+            lm("solve: 2+2")
+            dspy.Predict(_Step)(task="solve: 2+2")
+            # A prompt that is written but not sent, or whose call fails.
+            adapter.format(_Step, [], {"task": "solve: 2+2"})
+            lm("solve: 2+2")
+
+    with dspy.context(lm=lm, adapter=adapter, callbacks=[callback]):
+        _Module()()
+
+    assert _logged_reasoning(events) == ["Add them.", None, "Add them.", None]
+
+
+def test_callback_keeps_the_formats_of_parallel_calls_apart(tmp_path) -> None:
+    """Two adapters called at once in threads of one module."""
+    logger, events = _capture_events(tmp_path)
+    callback = LMLoggingCallback(logger=logger)
+    both_formatted = threading.Barrier(2, timeout=10)
+    answers = {
+        "xml": "Checking {x}: <reasoning>Of xml.</reasoning><code>x</code>",
+        "json": "{'reasoning': 'Of json.', 'code': 'x'}",
+    }
+
+    class _WaitingEngine(_ScriptedEngine):
+        def complete(self, request: Request) -> Response:
+            both_formatted.wait()
+            return super().complete(request)
+
+    def _ask(mode: str) -> None:
+        engine = _WaitingEngine((TextPart(text=answers[mode]),))
+        lm = dspy.LM("openai/fake", engine=engine, cache=False)
+        build_adapter(mode)(lm, {}, _Step, [], {"task": "solve: 2+2"})
+
+    class _Module(dspy.Module):
+        def forward(self) -> None:
+            with ThreadPoolExecutor() as pool:
+                for future in [
+                    pool.submit(contextvars.copy_context().run, _ask, mode)
+                    for mode in answers
+                ]:
+                    future.result()
+
+    with dspy.context(callbacks=[callback]):
+        _Module()()
+
+    assert sorted(map(str, _logged_reasoning(events))) == ["Of json.", "Of xml."]
+
+
+@pytest.mark.parametrize("returned", [None, {"reasoning": 4}])
+def test_callback_logs_response_when_the_adapter_returns_nonsense(
+    tmp_path, returned: Any
+) -> None:
+    class _Odd(dspy.XMLAdapter):
+        def parse(self, signature: Any, completion: str) -> Any:
+            return returned
+
+    logger, events = _capture_events(tmp_path)
+    callback = LMLoggingCallback(logger=logger)
+    lm = dspy.LM(
+        "openai/fake", engine=_ScriptedEngine((TextPart(text="4"),)), cache=False
+    )
+
+    with (
+        dspy.context(lm=lm, adapter=_Odd(), callbacks=[callback]),
+        contextlib.suppress(Exception),
+    ):
         dspy.Predict(_Step)(task="solve: 2+2")
-        lm("solve: 2+2")
 
-        # An adapter called by itself has no module that would end.
-        dspy.settings.adapter(lm, {}, _Step, [], {"task": "solve: 2+2"})
-        lm("solve: 2+2")
-
-    assert _logged_reasoning(events) == ["Add them.", None, None, None]
-    assert callback._answer_formats == {}
+    assert _logged_reasoning(events) == [None]
 
 
 def test_callback_logs_response_an_adapter_cannot_handle(tmp_path) -> None:

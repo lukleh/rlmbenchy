@@ -18,6 +18,7 @@ from collections.abc import Iterable
 from typing import Any
 
 import dspy
+from dspy.clients.call_result import response_text
 from dspy.lm15 import Request, Response, TextPart, ThinkingPart
 from dspy.utils.exceptions import AdapterParseError
 
@@ -47,7 +48,7 @@ def coerce_count(value: Any) -> int:
 
 # What can stand before an answer without making its start uncertain.
 _ANSWER_PREFIX_RE = re.compile(
-    r"\s*(?:<think>.*?</think>\s*)?(?:```\w*\s*)?", re.DOTALL
+    r"\s*(?:(?:<(think(?:ing)?)>.*?</\1>|```(?:xml|json)?(?=\s))\s*)*", re.DOTALL
 )
 
 
@@ -60,33 +61,34 @@ def _opening_field_text(
     same tag, key or marker can be an example in prose or text of the code.
     """
 
-    prefix = _ANSWER_PREFIX_RE.match(text)
-    start = prefix.end() if prefix else 0
     name = re.escape(field_name)
     others = "|".join(
         re.escape(other) for other in output_fields if other != field_name
     )
-    # Each value ends where its field does, where the next field begins, or
+    next_field = rf"<(?:{others})\s*>|\[\[\s*##\s*\w+\s*##\s*\]\]"
+    prefix = _ANSWER_PREFIX_RE.match(text)
+    if prefix is None or re.search(next_field, prefix.group()):
+        # A thought that was never closed, up to such a tag in the code.
+        return None
+    start = prefix.end()
+    # The value ends at its closing tag, at anything that opens another field, or
     # with an answer that was cut off.
-    tagged = re.compile(
-        rf"<{name}\s*>(.*?)(?:</{name}\s*>[ \t\r]*(?:<|```|$)"
-        rf"|^[ \t]*<(?:{others})\s*>|\Z)",
-        re.DOTALL | re.MULTILINE,
+    opening = re.compile(
+        rf"(?:<{name}\s*>|\[\[\s*##\s*{name}\s*##\s*\]\])"
+        rf"(.*?)(?:</{name}\s*>|{next_field}|(\Z))",
+        re.DOTALL,
     ).match(text, start)
-    marked = re.compile(
-        rf"\[\[ ## {name} ## \]\](.*?)(?:^[ \t]*\[\[ ## \w+ ## \]\]|\Z)",
-        re.DOTALL | re.MULTILINE,
-    ).match(text, start)
-    field = tagged or marked
-    if field is not None:
-        return field.group(1).strip() or None
+    if opening is not None:
+        value = opening.group(1)
+        # Without an end of its own, a fence in it can be the code.
+        return value if opening.group(2) is None else value.split("```")[0]
     string = re.compile(rf'\{{\s*"{name}"\s*:\s*("(?:[^"\\]|\\.)*)', re.DOTALL).match(
         text, start
     )
     if string is None:
         return None
     try:
-        return json.loads(f'{string.group(1)}"', strict=False).strip() or None
+        return json.loads(f'{string.group(1)}"', strict=False)
     except ValueError:
         return None
 
@@ -101,14 +103,22 @@ def _output_field_text(
     # Without DSPy's wrapper, which would report a parse of the run to callbacks.
     parse = inspect.unwrap(type(adapter).parse)
     try:
-        fields = parse(adapter, signature, text)
+        value = parse(adapter, signature, text).get(field_name)
     except AdapterParseError:
-        return _opening_field_text(text, field_name, signature.output_fields)
+        value = _opening_field_text(text, field_name, signature.output_fields)
     except Exception:
         # The step reports what went wrong. The response must be logged anyway.
         return None
-    value = fields.get(field_name)
-    return value.strip() or None if isinstance(value, str) else None
+    if isinstance(value, dspy.Reasoning):
+        value = value.content
+    if not isinstance(value, str):
+        return None
+    try:
+        # An escape such as \ud800 is half of a character, and no file takes it.
+        value.encode()
+    except UnicodeEncodeError:
+        return None
+    return value.strip() or None
 
 
 # ---------------------------------------------------------------------------
@@ -192,7 +202,7 @@ def extract_reasoning(
     written = None
     if adapter is not None and signature is not None:
         written = _output_field_text(
-            _text(first, TextPart), "reasoning", adapter, signature
+            response_text(first) or "", "reasoning", adapter, signature
         )
     return written or _text(first, ThinkingPart).strip() or None
 
