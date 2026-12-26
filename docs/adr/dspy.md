@@ -38,7 +38,7 @@ between 3.2.1 and 3.5.0 did not fail loudly.
    in the DSPy wheel can change a request without any change in code.
 3. Check that `update_history` still runs once for every call, before the call
    returns and inside the callbacks. DSPy does not promise it, and failed
-   ChatGPT responses are detected there. The async path has no offline test.
+   ChatGPT responses are detected there. Check the async path too.
 4. Check the behaviour below and in the
    [LM profile README](../../rlmbenchy/resources/lm_profiles/README.md) again.
 

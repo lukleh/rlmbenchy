@@ -44,7 +44,7 @@ yourself when you change a dataset loader or the scoring:
 uv run pytest -q -m live_data
 ```
 
-Start Docker first, or the tests of the Docker REPL backend are skipped.
+Start Docker before you run the suite; the Docker REPL tests need it.
 
 Never edit the web viewer's `static/app.js`: the build generates it from
 `src/app.ts`. Rebuild and commit it with every change there.
@@ -60,8 +60,8 @@ datasets, generated run outputs, or sensitive log files.
 1. Set a new version in `pyproject.toml`.
 2. Run the checks above and `./scripts/check-wheel.sh`, which installs the wheel
    away from the checkout and tries the CLI and the bundled files.
-3. Run `uv build`, upload the files in `dist/` to TestPyPI, and try that
-   installation.
+3. Run `uv build`, look through the files in `dist/`, upload them to TestPyPI,
+   and try that installation.
 4. Publish the same files to PyPI.
 
 Release notes keep the ChatGPT subscription profiles marked as experimental and

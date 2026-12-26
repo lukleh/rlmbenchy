@@ -2,9 +2,8 @@
 
 Open questions over the contexts of
 [OOLONG](https://huggingface.co/datasets/oolongbench/oolong-synth). The
-questions are fixed templates, not the ones of the dataset.
-
-There are no gold answers, so runs are not scored.
+questions are fixed templates, not the ones of the dataset, so its gold answers
+do not apply.
 
 The dataset card declares no license. Review the upstream terms before use, see
 the

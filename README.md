@@ -107,6 +107,8 @@ Keep signatures, tools and clients of your domain in your application;
   user's filesystem, network, and environment access. Use it only with models
   and inputs you trust. The Docker backend provides a more isolated runtime. A
   run profile can select the local one, so read it before you run it.
+- Generated code has no time limit in either backend. A loop that never ends
+  blocks the run until you stop it.
 - JSONL logs intentionally preserve configuration, prompts, generated code,
   model responses, and tool results for reproducibility. Do not run sensitive
   inputs unless storing those details in the configured log directory is
