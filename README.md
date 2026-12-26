@@ -82,8 +82,15 @@ uv run python -m rlmbenchy.visualizers.web
 The run ends with a summary; `correctness 1/1` means that the answer was right.
 The other files in
 [`config/run_profiles/`](https://github.com/lukleh/rlmbenchy/tree/main/config/run_profiles)
-run the other workloads; copy one to make your own. The wheel does not contain
-them, so if you installed it, download a file from there first.
+run the other workloads; copy one to make your own.
+
+These commands are for a checkout. The wheel does not contain the run profiles, so if
+you installed it, download one from there first, then:
+
+```bash
+rlmbenchy run --config smoke-4-s-niah-oss.toml
+"$(uv tool dir)/rlmbenchy/bin/python" -m rlmbenchy.visualizers.web
+```
 
 More commands:
 
@@ -91,7 +98,7 @@ More commands:
 uv run rlmbenchy workloads list                      # all workloads
 uv run rlmbenchy workloads tasks tasks_v0 --limit 3  # tasks of one workload
 uv run rlmbenchy logs latest                         # path of the newest log
-uv run rlmbenchy logs stats                          # totals over the runs
+uv run rlmbenchy logs stats                          # statistics of the newest run
 uv run python -m rlmbenchy.visualizers.tui           # terminal viewer
 ```
 
