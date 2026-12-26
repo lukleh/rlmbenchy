@@ -65,6 +65,14 @@ def pytest_runtest_logreport(report: pytest.TestReport) -> None:
 
 
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
+# Where the published datasets are, for the tests marked `live_data`.
+_DATASET_DOMAINS = ("huggingface.co", "hf.co", "object.pouta.csc.fi")
+
+
+def _is_dataset_host(name: str) -> bool:
+    return any(
+        name == domain or name.endswith(f".{domain}") for domain in _DATASET_DOMAINS
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -79,6 +87,8 @@ def _block_external_network(
     The refused connection is an error inside the test, and client libraries
     retry or swallow such errors, so the test also fails when it ends.
 
+    A `live_data` test may connect to the hosts of the datasets and no others.
+
     Yields the refused hosts.
     """
     refused: list[str] = []
@@ -86,12 +96,26 @@ def _block_external_network(
         yield refused
         return
 
+    allowed = set(_LOOPBACK_HOSTS)
+    if request.node.get_closest_marker("live_data") is not None:
+        real_getaddrinfo = socket.getaddrinfo
+
+        # Connections are made to addresses, so note those of the known names.
+        def _noting_getaddrinfo(host: Any, *args: Any, **kwargs: Any) -> Any:
+            found = real_getaddrinfo(host, *args, **kwargs)
+            name = host.decode() if isinstance(host, bytes) else str(host)
+            if _is_dataset_host(name):
+                allowed.update(str(entry[4][0]) for entry in found)
+            return found
+
+        monkeypatch.setattr(socket, "getaddrinfo", _noting_getaddrinfo)
+
     real_connect = socket.socket.connect
     real_connect_ex = socket.socket.connect_ex
 
     def _refuse_remote(address: Any) -> None:
         host = address[0] if isinstance(address, tuple) and address else None
-        if isinstance(host, str) and host not in _LOOPBACK_HOSTS:
+        if isinstance(host, str) and host not in allowed:
             refused.append(host)
             raise RuntimeError(
                 f"Offline test tried to connect to {host!r}. Mark the test "

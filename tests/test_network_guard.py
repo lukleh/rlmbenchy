@@ -105,3 +105,53 @@ def test_live_test_is_not_guarded(tmp_path: Path) -> None:
     )
 
     assert result.returncode == 0, result.stdout
+
+
+@pytest.mark.parametrize(
+    ("name", "reached"),
+    [
+        ("huggingface.co", True),
+        ("cdn.hf.co", True),
+        ("api.openai.com", False),
+        ("nothuggingface.co", False),
+        ("huggingface.co.example.com", False),
+    ],
+)
+def test_live_data_test_reaches_only_the_dataset_hosts(
+    tmp_path: Path, name: str, reached: bool
+) -> None:
+    # The probe answers every name with this address of its own machine, which
+    # the guard does not know as loopback. No request leaves it.
+    result = _run_probe(
+        tmp_path,
+        f"""
+        import socket
+
+        import pytest
+
+
+        @pytest.fixture(scope="module", autouse=True)
+        def names():
+            with pytest.MonkeyPatch.context() as patch:
+                patch.setattr(
+                    socket,
+                    "getaddrinfo",
+                    lambda host, port, *_args, **_kwargs: [
+                        (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("0.0.0.0", port))
+                    ],
+                )
+                yield
+
+
+        @pytest.mark.live_data
+        def test_connects():
+            with socket.socket() as server:
+                server.bind(("127.0.0.1", 0))
+                server.listen(1)
+                port = server.getsockname()[1]
+                socket.create_connection(({name!r}, port), timeout=5).close()
+        """,
+    )
+
+    assert (result.returncode == 0) is reached, result.stdout
+    assert ("Offline test tried to connect" in result.stdout) is not reached
