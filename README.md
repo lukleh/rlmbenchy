@@ -3,7 +3,7 @@
 A clean-room Recursive Language Model (RLM) implementation for experimentation. An RLM is an LLM that writes and executes code in a persistent REPL to answer questions, iterating until it calls `SUBMIT(...)` or reaches the iteration limit. Built on DSPy.
 
 The [documentation](https://github.com/lukleh/rlmbenchy/tree/main/docs) covers
-intent, differences from the paper, and the log format. This is experimental
+intent, rules for changes, and differences from the paper. This is experimental
 research software.
 
 ## Prerequisites
@@ -50,13 +50,7 @@ api_key = "..."
 ```
 
 `uv run rlmbenchy paths` shows where `secrets.toml`, your own LM profiles, logs
-and caches live. `RLMBENCHY_CONFIG_DIR`, `RLMBENCHY_STATE_DIR`,
-`RLMBENCHY_SHARE_DIR` and `RLMBENCHY_CACHE_DIR` move them.
-
-After a run, `rlmbenchy run` prints how many tasks were correct and writes the
-same summary to `batch_<batch_id>.json` in the log directory. See
-[docs/LOGS.md](https://github.com/lukleh/rlmbenchy/blob/main/docs/LOGS.md#batch-summary)
-for what the accuracy covers.
+and caches live.
 
 ## Library Use
 

@@ -374,6 +374,8 @@ class _BaseProcessReplRuntime:
         Raises:
             SyntaxError — on invalid Python syntax
             CodeInterpreterError — on runtime errors or protocol failures
+
+        There is no time limit: code that never returns blocks the run.
         """
         if self.process is None or self.process.poll() is not None:
             raise ReplRuntimeError("REPL worker is not running.")

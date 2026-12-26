@@ -17,6 +17,7 @@ from rlmbenchy.datahub.workloads.support.task_selection import (
 DEFAULT_DATASET_ID = "LongHorizonReasoning/longcot"
 DEFAULT_CONFIG = "logic"
 DEFAULT_SPLIT = "easy"
+# Sized for smoke runs; pass `max_rows` for a real one.
 DEFAULT_MAX_ROWS = 5
 
 

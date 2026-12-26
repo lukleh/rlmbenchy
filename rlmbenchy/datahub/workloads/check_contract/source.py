@@ -25,6 +25,7 @@ def resolve_tasks_path(tasks_path: str | Path = DEFAULT_TASKS_PATH) -> Path:
 
 
 def _normalize_task_row(row: dict[str, Any], index: int) -> dict[str, Any] | None:
+    # The caller skips a row that gives None, without a message.
     task_id = str(row.get("task_id") or f"check_{index + 1:03d}").strip()
     query = str(row.get("query") or "").strip()
     if not task_id or not query:

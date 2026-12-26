@@ -1,11 +1,8 @@
 # Setup
 
-The dataset is public and downloads from Hugging Face on first use into
-`~/.cache/huggingface/datasets/`; later runs work offline.
-
-If anonymous access fails, pass `-o token=...`, set `HF_TOKEN`, or put the
-token into `secrets.toml` (`rlmbenchy paths` shows where), in that order of
-precedence:
+The dataset is public and downloads from Hugging Face on first use. If anonymous
+access fails, set `HF_TOKEN`, or put the token into the `secrets.toml` that
+`rlmbenchy paths` names:
 
 ```toml
 [providers.huggingface]

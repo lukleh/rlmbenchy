@@ -44,12 +44,10 @@ yourself when you change a dataset loader or the scoring:
 uv run pytest -q -m live_data
 ```
 
-The tests of the Docker REPL backend are skipped when Docker is not running,
-except in CI, where they fail.
+Start Docker first, or the tests of the Docker REPL backend are skipped.
 
-`rlmbenchy/visualizers/web/static/app.js` is generated from `src/app.ts` by the
-build and is checked in. Edit the TypeScript, then rebuild. The HTML and CSS
-beside it are written by hand.
+Never edit the web viewer's `static/app.js`: the build generates it from
+`src/app.ts`. Rebuild and commit it with every change there.
 
 ## Pull requests
 

@@ -1,19 +1,13 @@
 # Docs
 
-These files hold what the code does not say: intent, reasons, and how DSPy and
-the providers behave.
+Document only what the code cannot say: why, facts outside this repository,
+manual steps, and rules for future changes. A sentence that would have to
+change with the code belongs in the code.
 
-- [`SPEC.md`](SPEC.md): intent, invariants, terms.
-- [`RLM.md`](RLM.md): where the loop differs from the paper, and why.
-- [`WORKLOADS.md`](WORKLOADS.md): rules for workloads and task ids.
-- [`LOGS.md`](LOGS.md): how to read the run logs.
-- [`adr/dspy.md`](adr/dspy.md): why the project is built on DSPy, and what to
-  check when DSPy is upgraded.
-- [`guides/REVIEW_PROMPT_ADDITIONS.md`](guides/REVIEW_PROMPT_ADDITIONS.md):
-  notes for reviewers.
-- [`reference/`](reference/README.md): converted copies of the RLM paper, and
-  reading notes.
-
-LM profiles are described in
-[`rlmbenchy/resources/lm_profiles/README.md`](../rlmbenchy/resources/lm_profiles/README.md),
-each workload in its own directory under `rlmbenchy/datahub/workloads/`.
+- [`SPEC.md`](SPEC.md): intent and rules for changes.
+- [`RLM.md`](RLM.md): differences from the paper, and why.
+- [`adr/dspy.md`](adr/dspy.md): why DSPy, and how to upgrade it.
+- [LM profiles](../rlmbenchy/resources/lm_profiles/README.md): how DSPy and the
+  providers behave.
+- [Review notes](guides/REVIEW_PROMPT_ADDITIONS.md)
+- [`reference/`](reference/README.md): the RLM paper and reading notes.

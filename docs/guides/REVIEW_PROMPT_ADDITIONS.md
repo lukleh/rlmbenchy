@@ -1,7 +1,7 @@
 # Review Prompt Additions
 
-Repo-specific notes for a review prompt. `docs/SPEC.md`, `docs/RLM.md`,
-`docs/WORKLOADS.md` and `docs/LOGS.md` are authoritative.
+Repo-specific notes for a review prompt. `docs/SPEC.md` holds the
+rules a change must keep.
 
 ## Look hardest at
 

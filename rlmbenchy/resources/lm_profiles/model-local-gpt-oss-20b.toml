@@ -4,6 +4,8 @@
 
 [lm]
 api_base = "http://127.0.0.1:8001/v1"
+# The id the server knows, sent unchanged: add no provider prefix. A server that
+# needs a key takes `api_key` or `api_key_env`; no variable is read by default.
 model = "gpt-oss-20b"
 
 [lm.request]
