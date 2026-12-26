@@ -82,8 +82,14 @@ _FREE_TEXT_LEAD_IN = re.compile(
 
 # A minus directly before a number, as in "-5", "-.5" or "-$5". "- 5" is not
 # one, because it is how a list item starts.
-_MINUS_SIGN = re.compile(r"(?<!\w)-(?=[$\u00a3\u00a5\u20ac]?\.?\d)")
-_INNER_APOSTROPHE = re.compile(r"(?<=\w)['\u2018\u2019](?=\w)")
+_MINUS_SIGN = re.compile(
+    r"(?<!\w)-(?=(?:[^\W\d_]{0,3}[$\u00a2-\u00a5\u20a0-\u20cf])?\.?\d)"
+)
+_INNER_APOSTROPHE = re.compile(r"(?<=[^\W\d_])['\u2018\u2019](?=[^\W\d_])")
+_BLANK_BEFORE_PERCENT = re.compile(r"(?<=\d)[^\S\n]+(?=%)")
+_SPACED_RANGE_DASH = re.compile(r"(?<=\d)[^\S\n]+-[^\S\n]+(?=\d)")
+_LIST_ITEM = re.compile(r"\s*(?:[-*\u2022]|\d+[.)])\s")
+_LABELLED_LINE = re.compile(r"\W*[^\W\d_]+(?: [^\W\d_]+)?[\s*]*:")
 _INITIAL_DOT = re.compile(r"\b([^\W\d_])\.\s?(?=[^\W\d_]\b)")
 
 
@@ -99,6 +105,9 @@ def _normalize_free_text(text: str) -> str:
     decomposed = unicodedata.normalize("NFD", text.translate(_DASHES).casefold())
     chars = [char for char in decomposed if not "\u0300" <= char <= "\u036f"]
     value = re.sub(r"(?<=\d),(?=\d{3}(?!\d))", "", "".join(chars))
+    value = value.replace("`", " ")
+    value = _BLANK_BEFORE_PERCENT.sub("", value)
+    value = _SPACED_RANGE_DASH.sub("-", value)
     value = _INNER_APOSTROPHE.sub("", value)
     value = _INITIAL_DOT.sub(r"\1", value)
     # U+2212 is a symbol, not punctuation, so the loop below keeps it.
@@ -118,6 +127,17 @@ def _normalize_free_text(text: str) -> str:
     return re.sub(r"^(?:the|an?) (?=\S)", "", normalized)
 
 
+def _offers_another_answer(stated: str, following: str, *, bulleted: bool) -> bool:
+    """Tell whether the line after the stated answer names a second candidate."""
+    if re.match(r"\W*or\b", following, re.IGNORECASE):
+        return True
+    return bool(
+        (bulleted or _LIST_ITEM.match(stated))
+        and _LIST_ITEM.match(following)
+        and not _LABELLED_LINE.match(following)
+    )
+
+
 def _free_text_matches(answer_text: str, target_text: str) -> bool:
     target = _normalize_free_text(target_text)
     if not target:
@@ -130,18 +150,34 @@ def _free_text_matches(answer_text: str, target_text: str) -> bool:
     # A label such as "Exact Answer:" beats "the answer is", which can also start
     # an ordinary sentence. The last one of the stronger kind counts.
     labels = [match for match in lead_ins if ":" in match.group()]
-    stated_from = (labels or lead_ins)[-1].end()
-    stated = answer_text[stated_from:].strip().split("\n", 1)[0]
+    # Label and lead-in can come together: "Exact Answer: The answer is X".
+    lead_in = (labels or lead_ins)[-1]
+    lines = [line for line in answer_text[lead_in.end() :].splitlines() if line.strip()]
+    if not lines:
+        return False
+    # The lead-in pattern also takes in a "*" that starts the next line.
+    bulleted = re.search(r"\n\s*\*\s+$", lead_in.group()) is not None
+    if len(lines) > 1 and _offers_another_answer(*lines[:2], bulleted=bulleted):
+        return False
+    stated = _FREE_TEXT_LEAD_IN.sub("", lines[0], count=1)
     return _normalize_free_text(stated) == target
 
 
-_OOLONG_PREFIXES = {"label": "label", "user": "user", "date": "date"}
+_OOLONG_PREFIXES = {"label": "label", "user": r"user(?:\s+id)?", "date": "date"}
 _OOLONG_MARKUP = re.compile(r"[*`\"'\[\]\u2018\u2019\u201c\u201d]")
 _OOLONG_RELATION = re.compile(
     r"\b(?:(more|less) common(?: than)?|(?:the )?(same) frequency(?: as)?)(?!\w)"
 )
 _OOLONG_DATE_FORMATS = {
-    "date": ("%m/%d/%Y", "%Y-%m-%d", "%B %d %Y"),
+    "date": (
+        "%m/%d/%Y",
+        "%Y-%m-%d",
+        "%Y/%m/%d",
+        "%B %d %Y",
+        "%b %d %Y",
+        "%d %B %Y",
+        "%d %b %Y",
+    ),
     "month_year": ("%B %Y", "%b %Y", "%m/%Y", "%Y-%m"),
 }
 
