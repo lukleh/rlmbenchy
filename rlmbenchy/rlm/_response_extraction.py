@@ -565,7 +565,9 @@ def request_options(request: Request) -> dict[str, Any]:
     An adapter folds every per-call option into the request, so this is where
     the effective temperature, token limit, reasoning setting, and response
     format of a call are found. The names and shapes are DSPy's own, the same
-    for every provider; the provider may get them spelled differently.
+    for every provider; the provider may get them spelled differently. For
+    example, a token limit is always ``max_tokens`` here, and most servers
+    receive ``max_completion_tokens``.
     """
 
     config = request.config
@@ -596,6 +598,7 @@ def prompt_and_messages(raw_prompt: Any) -> tuple[str | None, list[dict[str, Any
 
 
 # Custom headers are redacted whole: any name can carry a credential.
+# A credential under a key that is not listed here is logged as written.
 _SENSITIVE_KEYS = frozenset(
     {"api_key", "authorization", "auth_token", "token", "headers", "extra_headers"}
 )

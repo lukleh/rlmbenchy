@@ -1,35 +1,14 @@
 # Docs
 
-## Specifications
+Document only what the code cannot say: why, facts outside this repository,
+manual steps, and rules for future changes. A sentence that would have to
+change with the code belongs in the code.
 
-- `SPEC.md` — project intent, invariants, named roles, soundness check.
-- `RLM.md` — RLM loop algorithm and divergences from the paper.
-- `WORKLOADS.md` — workload contract.
-- `LOGS.md` — telemetry log event contract.
-- `GLOSSARY.md` — terms used across the above.
-
-## Schemas
-
-- `schemas/otel-log-v1.schema.json` — JSON Schema for one
-  `rlmbenchy_otel` JSONL record.
-
-## Orientation
-
-- `ARCHITECTURE.md` — one-page map: flow, layers, pointers.
-- `SIMPLIFICATION_PLAN.md` — phased plan for reducing accidental complexity.
-
-## Reference
-
-- `reference/2512.24601v2.md` — Markdown conversion of RLM paper v2;
-  [original paper](https://arxiv.org/abs/2512.24601v2).
-- `reference/2512.24601v3.md` — Markdown conversion of RLM paper v3;
-  [original paper](https://arxiv.org/abs/2512.24601v3).
-- `reference/README.md` — attribution and license details for the converted
-  paper text and extracted figures.
-- `reference/gepa-vista-related-work.md` — GEPA, VISTA, and related
-  prompt optimization reading notes.
-
-## Other
-
-- `PACKAGING.md` — flat vs `src/` layout rationale.
-- `guides/REVIEW_PROMPT_ADDITIONS.md` — repo-specific review guidance.
+- [`SPEC.md`](SPEC.md): intent and rules for changes.
+- [`RLM.md`](RLM.md): differences from the paper, and why.
+- [`adr/dspy.md`](adr/dspy.md): why DSPy, and how to upgrade it.
+- [LM profiles](../rlmbenchy/resources/lm_profiles/README.md): how DSPy and the
+  providers behave.
+- [`schemas/`](schemas/otel-log-v1.schema.json): the JSON Schema of a log record.
+- [Review notes](guides/REVIEW_PROMPT_ADDITIONS.md)
+- [`reference/`](reference/README.md): the RLM paper and reading notes.

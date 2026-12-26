@@ -2,7 +2,7 @@
 # Main = gpt-oss-120b, sub = gpt-oss-20b, both via OpenRouter at high reasoning effort.
 #
 # Needs internet access to load zai-org/LongBench-v2 from Hugging Face.
-# The loader default max_rows=50 is too small to hit a CodeQA row — raise it here.
+# max_rows counts CodeQA tasks, not rows of the dataset; it has 50 of them.
 # Anonymous access works; set HF_TOKEN if your environment requires auth.
 # See rlmbenchy/datahub/workloads/longbench_codeqa/setup.md.
 

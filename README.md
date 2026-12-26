@@ -1,22 +1,46 @@
 # rlmbenchy
 
-A clean-room Recursive Language Model (RLM) implementation for experimentation. An RLM is an LLM that writes and executes code in a persistent REPL to answer questions, iterating until it calls `SUBMIT(...)` or hits a budget. Built on DSPy.
+A clean-room implementation of the Recursive Language Model (RLM) from the
+[paper by that name](https://arxiv.org/abs/2512.24601v2), with a workbench to run
+it on benchmarks and look at what it did. Built on DSPy.
 
-See the [documentation](https://github.com/lukleh/rlmbenchy/tree/main/docs):
-start with the [specification](https://github.com/lukleh/rlmbenchy/blob/main/docs/SPEC.md)
-for intent and invariants, the [architecture map](https://github.com/lukleh/rlmbenchy/blob/main/docs/ARCHITECTURE.md)
-for a one-page overview, and the [documentation index](https://github.com/lukleh/rlmbenchy/blob/main/docs/README.md)
-for the full set.
+An RLM is an LLM that answers a question by writing and running Python in a
+persistent REPL. The input stays in REPL variables instead of the prompt, so it
+can be much longer than what the model could read at once. The model looks at
+parts of it with code, can ask an LLM about a part with `llm_query(...)`, and
+repeats until it calls `SUBMIT(...)` or reaches the iteration limit.
 
-This is experimental research software. The repository builds a self-contained
-Python wheel with the CLI, builtin workloads, LM profiles, and web viewer
-assets.
+Use it to:
+
+- try the RLM approach on your own long inputs, from the command line or as a
+  Python library;
+- compare models, or a strong main model with a cheaper one for `llm_query`, on
+  the same tasks;
+- follow a run step by step: prompts, code, output and answers.
+
+This is experimental research software.
+
+## What Is Inside
+
+- **RLM runtime**: runs the generated code in Docker or in a local process.
+- **Workloads**: long-context and reasoning benchmarks (OOLONG, BrowseComp-Plus,
+  LongBench-v2 code questions, LongCoT), a needle-in-a-haystack generator,
+  subtitle translation, questions over your own transcripts, and small checks.
+  Runs of OOLONG, BrowseComp-Plus, LongBench-v2, the needle generator, the
+  subtitles and `check_adapter_matrix` are scored. LongCoT, `oolong_pairs`,
+  `check_contract` and the bundled `tasks_v0` are not. Your own tasks for
+  `tasks_v0` and `transcripts` are scored when you give them an answer.
+- **LM profiles**: ready settings for models on OpenRouter, NVIDIA, a local
+  llama.cpp server, and a ChatGPT subscription (experimental).
+- **Logs and viewers**: every run is a JSONL file that you can open in a web or a
+  terminal viewer.
 
 ## Prerequisites
 
 - Python 3.12 or 3.13
 - [uv](https://docs.astral.sh/uv/)
-- Docker when using the Docker REPL backend
+- Docker, unless the run profile or `--repl-backend` selects the local REPL (see
+  the warning below)
 
 ## Quick Start
 
@@ -36,28 +60,48 @@ uv tool install ./dist/rlmbenchy-*.whl
 rlmbenchy workloads list
 ```
 
-## Main Commands
+## First Run
 
-```bash
-uv run rlmbenchy paths
-uv run rlmbenchy run --config <run-config.toml>
-uv run rlmbenchy workloads list
-uv run rlmbenchy workloads tasks tasks_v0 --limit 3
-uv run rlmbenchy logs latest
-uv run python -m rlmbenchy.visualizers.web --help
-uv run python -m rlmbenchy.visualizers.tui --help
+The example calls OpenRouter, which costs a little money, and runs the generated
+code in Docker. Set `OPENROUTER_API_KEY` in the environment or in `.env`, or put
+the key in `secrets.toml`:
+
+```toml
+[providers.openrouter]
+api_key = "..."
 ```
 
-After a run, `rlmbenchy run` prints how many tasks were correct and writes the
-same summary to `batch_<batch_id>.json` in the log directory. Tasks without a
-gold answer, and tasks that never completed, are counted apart from the
-accuracy; a failed task with a gold answer counts as wrong. See
-[docs/LOGS.md](https://github.com/lukleh/rlmbenchy/blob/main/docs/LOGS.md#batch-summary).
+Then let the model find one value in 120 generated lines, and open the log in the
+browser:
+
+```bash
+uv run rlmbenchy run --config config/run_profiles/smoke-4-s-niah-oss.toml
+uv run python -m rlmbenchy.visualizers.web
+```
+
+The run ends with a summary; `correctness 1/1` means that the answer was right.
+The other files in
+[`config/run_profiles/`](https://github.com/lukleh/rlmbenchy/tree/main/config/run_profiles)
+run the other workloads; copy one to make your own. The wheel does not contain
+them, so if you installed it, download a file from there first.
+
+More commands:
+
+```bash
+uv run rlmbenchy workloads list                      # all workloads
+uv run rlmbenchy workloads tasks tasks_v0 --limit 3  # tasks of one workload
+uv run rlmbenchy logs latest                         # path of the newest log
+uv run rlmbenchy logs stats                          # totals over the runs
+uv run python -m rlmbenchy.visualizers.tui           # terminal viewer
+```
+
+`uv run rlmbenchy paths` shows where `secrets.toml`, your own LM profiles, logs
+and caches live.
 
 ## Library Use
 
-The supported library surface is `rlmbenchy.rlm`. It is importable from both a
-checkout and an installed distribution.
+The supported library surface is `rlmbenchy.rlm`, and `rlmbenchy.logger.api` for
+reading logs.
 
 ```python
 from rlmbenchy.rlm import (
@@ -65,8 +109,6 @@ from rlmbenchy.rlm import (
     RLMRunConfig,
     SignatureFieldSpec,
     build_task_signature,
-    load_lm_profile,
-    resolve_lm_profile_path,
     run_task,
 )
 
@@ -98,10 +140,8 @@ task_run, _logger = run_task(
 print(task_run.final_outputs["answer"])
 ```
 
-Applications should keep domain-specific signatures, tools, clients, and task
-context in the application repository. `rlmbenchy.rlm` supplies the generic RLM
-runtime plus LM profile loading; it does not need to import or register the
-application.
+Keep signatures, tools and clients of your domain in your application;
+`rlmbenchy.rlm` does not need to know of them.
 
 ## Execution, Costs, and Data
 
@@ -110,11 +150,14 @@ application.
   credentials and incur provider usage.
 - `LocalProcessReplRuntime` executes model-generated Python with the current
   user's filesystem, network, and environment access. Use it only with models
-  and inputs you trust. The Docker backend provides a more isolated runtime.
+  and inputs you trust. The Docker backend provides a more isolated runtime. A
+  run profile can select the local one, so read it before you run it.
+- Generated code has no time limit in either backend. A loop that never ends
+  blocks the run until you stop it.
 - JSONL logs intentionally preserve configuration, prompts, generated code,
   model responses, and tool results for reproducibility. Do not run sensitive
   inputs unless storing those details in the configured log directory is
-  acceptable.
+  acceptable. Only credentials under well-known names are redacted.
 - The web viewer has no authentication and defaults to `127.0.0.1`. Binding it
   to `0.0.0.0` can expose complete run logs to other machines on the network.
 - Remote dataset workloads download data under the upstream dataset's terms.
@@ -122,48 +165,30 @@ application.
 
 ### Experimental ChatGPT subscription profiles
 
-The bundled ChatGPT LM profiles run against the Codex Responses backend with
-an existing ChatGPT subscription, through DSPy's built-in `openai-codex`
-route. DSPy marks that route experimental, and it is not a stable OpenAI
-Platform API:
+The bundled ChatGPT profiles call the Codex Responses backend with your ChatGPT
+subscription, through DSPy's `openai-codex` route. DSPy marks the route
+experimental. It is not a stable OpenAI Platform API and may change without
+notice.
 
-- DSPy reads the Codex login in `~/.codex/auth.json` itself. `$CODEX_HOME`
-  is ignored, and so is an API key;
-- when the access token is within five minutes of expiry, DSPy refreshes it
-  and rewrites `~/.codex/auth.json`, holding a lock under
-  `~/.cache/lm15/locks`. Earlier versions of rlmbenchy only read the file;
-- create the file-backed login with
-  `codex login -c cli_auth_credentials_store=file`. A login stored only in
-  an operating-system keyring is not available;
-- file-backed Codex authentication stores sensitive tokens in plaintext;
-  protect `auth.json` like a password;
-- the profiles take no `api_base`: rlmbenchy refuses one, because DSPy would
-  send the subscription token to that address;
-- DSPy requests a reasoning summary (`auto`) and does not send the run seed,
-  which the run log records under `adaptations`.
+- Create the login with `codex login -c cli_auth_credentials_store=file`. It
+  stores tokens in plaintext in `~/.codex/auth.json`; protect that file like a
+  password.
+- DSPy reads that file itself, and refreshes and rewrites it when the token is
+  about to expire.
 
-The backend protocol may change without notice. Prefer a normal OpenAI Platform
-profile when stability is more important than subscription-backed experiments.
-See the [LM profile README](rlmbenchy/resources/lm_profiles/README.md) for
-the details.
+See the [LM profile README](https://github.com/lukleh/rlmbenchy/blob/main/rlmbenchy/resources/lm_profiles/README.md)
+for the details.
 
-## Layout
+## Read More
 
-- `rlmbenchy/rlm` — reusable RLM runtime (library)
-- `rlmbenchy/workbench` — config loading and workload execution
-- `rlmbenchy/logger` — JSONL telemetry log producer, stable read API, and shared projection layer
-- `rlmbenchy/visualizers` — TUI and web viewers
-- `rlmbenchy/datahub` — builtin workloads, manifests, and scoring
-- `rlmbenchy/resources/lm_profiles` — bundled LM profiles
-- `docs/` — project documentation
-
-Runtime defaults:
-
-- config and overrides: `~/.config/lukleh/rlmbenchy/`
-- state and logs: `~/.local/state/lukleh/rlmbenchy/`
-- cache: `~/.cache/lukleh/rlmbenchy/`
-
-Use `uv run rlmbenchy paths` to print the resolved directories, including any `RLMBENCHY_*_DIR` overrides.
+- [Differences from the paper](https://github.com/lukleh/rlmbenchy/blob/main/docs/RLM.md), and why
+- [Intent and rules for changes](https://github.com/lukleh/rlmbenchy/blob/main/docs/SPEC.md)
+- [Why DSPy](https://github.com/lukleh/rlmbenchy/blob/main/docs/adr/dspy.md), and how to upgrade it
+- [LM profiles](https://github.com/lukleh/rlmbenchy/blob/main/rlmbenchy/resources/lm_profiles/README.md): how the providers
+  behave
+- [Workloads](https://github.com/lukleh/rlmbenchy/tree/main/rlmbenchy/datahub/workloads):
+  source, licence and setup of each
+- [All documentation](https://github.com/lukleh/rlmbenchy/tree/main/docs)
 
 ## Project Policies
 

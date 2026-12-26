@@ -533,7 +533,7 @@ def _build_task_steps(
         )
         calls = _build_step_calls(entries)
 
-        # LOGS.md strictness: canonical fields are read from their declared
+        # Strict on purpose: canonical fields are read from their declared
         # bucket (data or stats). Legacy placement in `summary` is treated
         # as absent — pre-canonical logs no longer normalize into finalized
         # steps.
@@ -566,7 +566,7 @@ def _build_task_steps(
             # extract-fallback path has no REPL call and instead carries
             # `final_outputs` on `step.finished.data`. Picking between them
             # is disambiguation by event presence, not "prefer explicit, fall
-            # back to derived" (see docs/LOGS.md invariant).
+            # back to derived".
             if repl_final:
                 final_outputs = repl_final_data.get("final_outputs")
             else:

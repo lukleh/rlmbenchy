@@ -5,3 +5,6 @@ lm_profile = "model-openrouter-openai-gpt-oss-120b_high"
 sub_lm_profile = "model-openrouter-openai-gpt-oss-20b_high"
 workload = "tasks_v0"
 task_limit = 1
+
+# Optional: `auto` (chat with a JSON fallback), `chat`, `json` or `xml`.
+# adapter_mode = "auto"

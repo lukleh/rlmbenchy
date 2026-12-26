@@ -1,51 +1,21 @@
 # Setup
 
-## What You Need
+The dataset is public and downloads from Hugging Face on first use, into the
+Hugging Face cache: `~/.cache/huggingface`, or `HF_HOME` if you set it.
+`rlmbenchy paths` does not list it. The whole dataset is loaded even for one
+task, also by the check below: about 35 GB on disk (2026-12-26), shared with
+`oolong`.
 
-- Internet access to load the base OOLONG dataset from Hugging Face.
-- Optional Hugging Face credentials if anonymous access is not enough in your
-  environment.
-
-## Defaults And Resolution
-
-- Default dataset: `oolongbench/oolong-synth`
-- Default config: `default`
-- Default split: `test`
-- Default `query_index`: `0`
-- Auth sources are tried in this order:
-  workload `token`, `HF_TOKEN`, then `secrets.toml`
-- `query_index` only changes the prompt template selection. It does not change
-  the underlying data access requirements.
-
-If you keep the token in `secrets.toml`, use:
+If anonymous access fails, set `HF_TOKEN`, or put the token into the
+`secrets.toml` that `rlmbenchy paths` names:
 
 ```toml
 [providers.huggingface]
 token = "hf_xxx"
 ```
 
-## Minimal Setup
-
-- Start with anonymous access first.
-- If dataset access fails, rerun with `-o token=hf_xxx` or set `HF_TOKEN`.
-
-## Verify Setup
+Check it with:
 
 ```bash
-uv run python -m rlmbenchy workloads tasks oolong_pairs --limit 1
+uv run rlmbenchy workloads tasks oolong_pairs --limit 1
 ```
-
-If authenticated access is required:
-
-```bash
-uv run python -m rlmbenchy workloads tasks oolong_pairs --limit 1 -o token=hf_xxx
-```
-
-## Common Failure Modes
-
-- `workloads tasks` succeeds locally, but the real run fails because network
-  access is down.
-- Anonymous dataset access fails and no Hugging Face token is configured.
-- The selected `query_index` is mistaken for a dataset split or config selector.
-- The workload is treated like it has expected answers even though it is
-  intentionally open-ended.

@@ -433,6 +433,8 @@ class RLM(dspy.Module):
                 ),
                 type_=str,
             )
+            # A plain string: for `dspy.Reasoning`, DSPy would put the provider's
+            # hidden reasoning in place of the field the model is asked to write.
             .append(
                 "reasoning",
                 dspy.OutputField(
