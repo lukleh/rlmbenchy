@@ -325,10 +325,11 @@ Three producers, each at its natural boundary:
 - `provider_response` on `llm.response` is the provider's own response
   body. `response_message` holds the answer text and, as
   `reasoning_content`, the reasoning the provider returned next to it.
-  `reasoning_text` is the `reasoning` field the model wrote in its answer;
-  the provider's reasoning stands in only where the answer has no such
-  field. `finish_reason` is DSPy's name for it (`stop`, `length`, ...), not
-  the provider's.
+  `reasoning_text` is the `reasoning` field the model wrote in its answer,
+  as DSPy's adapter reads it for the step. Of an answer the adapter refuses,
+  only a `reasoning` field that opens it is taken. The provider's reasoning
+  stands in where there is no such field. `finish_reason` is DSPy's name
+  for it (`stop`, `length`, ...), not the provider's.
 - Token usage and cost on `llm.response` are those of the call itself. The
   token counts are the provider's. The cost is the one the provider reports
   (OpenRouter's `usage.cost`) and nothing else: a call to a provider that

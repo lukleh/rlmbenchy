@@ -174,9 +174,12 @@ class LMLoggingCallback(BaseCallback):
         self._request_index = 0
         self._current_step_index = 0
         self._inflight: dict[str, dict[str, Any]] = {}
+        # The adapter and signature the last prompt of a module was written
+        # with, by the module's call ID. Its LM calls have the same parent.
+        self._answer_formats: dict[str, tuple[dspy.Adapter, type[dspy.Signature]]] = {}
 
     # ------------------------------------------------------------------
-    # Module lifecycle — no-ops (runner owns run/task lifecycle)
+    # Module lifecycle — logs nothing (runner owns run/task lifecycle)
     # ------------------------------------------------------------------
 
     def on_module_start(
@@ -193,7 +196,17 @@ class LMLoggingCallback(BaseCallback):
         outputs: Any | None,
         exception: BaseException | None = None,
     ) -> None:
-        pass
+        self._answer_formats.pop(call_id, None)
+
+    def on_adapter_format_start(
+        self,
+        call_id: str,
+        instance: Any,
+        inputs: dict[str, Any],
+    ) -> None:
+        module_call_id = ACTIVE_CALL_ID.get(None)
+        if module_call_id is not None:
+            self._answer_formats[module_call_id] = (instance, inputs["signature"])
 
     # ------------------------------------------------------------------
     # Step lifecycle (StepObserver protocol — RLM loop owns step events)
@@ -422,7 +435,9 @@ class LMLoggingCallback(BaseCallback):
         response_message = extract_message(response)
         if response_message is not None:
             response_data["response_message"] = response_message
-        reasoning_text = extract_reasoning(response)
+        reasoning_text = extract_reasoning(
+            response, *self._answer_formats.get(parent_call_id, (None, None))
+        )
         if reasoning_text is not None:
             response_data["reasoning_text"] = reasoning_text
         finish_reason = extract_finish_reason(response)

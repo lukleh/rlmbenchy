@@ -30,7 +30,7 @@ from dspy.lm15 import (
 
 from rlmbenchy.logger.otel import domain_events_from_otel_records
 from rlmbenchy.logger.rlm_logger import RLMLogger
-from rlmbenchy.rlm.runtime import LMLoggingCallback
+from rlmbenchy.rlm.runtime import LMLoggingCallback, build_adapter
 
 
 class _FakeLM:
@@ -528,6 +528,100 @@ def test_callback_finds_history_entry_when_history_is_full(tmp_path) -> None:
     assert len(lm.history) == 1
     stats = [event["stats"] for event in _find_all(events, "llm.response")]
     assert [entry["prompt_tokens"] for entry in stats] == [13, 13]
+
+
+class _Step(dspy.Signature):
+    """Write the next step."""
+
+    task: str = dspy.InputField()
+    reasoning: str = dspy.OutputField()
+    code: str = dspy.OutputField()
+
+
+def _logged_reasoning(events: list[dict[str, Any]]) -> list[str | None]:
+    return [
+        event["data"].get("reasoning_text")
+        for event in domain_events_from_otel_records(events)
+        if event.get("event_type") == "llm.response"
+    ]
+
+
+def test_callback_logs_the_reasoning_dspy_read_from_the_answer(tmp_path) -> None:
+    """The code holds everything that looks like a `reasoning` field."""
+    logger, events = _capture_events(tmp_path)
+    callback = LMLoggingCallback(logger=logger)
+    answer = (
+        'Checking {x}: <code>p = {"reasoning": "no"}\n[[ ## reasoning ## ]]\nno</code>'
+        "\n<reasoning>Add them.</reasoning>"
+    )
+    lm = dspy.LM(
+        "openai/fake", engine=_ScriptedEngine((TextPart(text=answer),)), cache=False
+    )
+
+    with dspy.context(lm=lm, adapter=build_adapter("xml"), callbacks=[callback]):
+        prediction = dspy.Predict(_Step)(task="solve: 2+2")
+
+    assert prediction.reasoning == "Add them."
+    assert _logged_reasoning(events) == ["Add them."]
+
+
+def test_callback_reads_each_answer_with_the_adapter_that_asked(tmp_path) -> None:
+    """`auto` asks again with the JSON adapter when the chat format fails."""
+    logger, events = _capture_events(tmp_path)
+    callback = LMLoggingCallback(logger=logger)
+    answer = "Here: {'reasoning': 'Add them.', 'code': 'print(4)'}"
+    lm = dspy.LM(
+        "openai/fake", engine=_ScriptedEngine((TextPart(text=answer),)), cache=False
+    )
+
+    with dspy.context(lm=lm, adapter=build_adapter("auto"), callbacks=[callback]):
+        prediction = dspy.Predict(_Step)(task="solve: 2+2")
+
+    assert prediction.reasoning == "Add them."
+    assert _logged_reasoning(events) == [None, "Add them."]
+
+
+def test_callback_keeps_no_adapter_after_the_step(tmp_path) -> None:
+    """A later prompt call must not be read as a step."""
+    logger, events = _capture_events(tmp_path)
+    callback = LMLoggingCallback(logger=logger)
+    answer = "<reasoning>Add them.</reasoning><code>print(4)</code>"
+    lm = dspy.LM(
+        "openai/fake", engine=_ScriptedEngine((TextPart(text=answer),)), cache=False
+    )
+
+    with dspy.context(lm=lm, adapter=build_adapter("xml"), callbacks=[callback]):
+        dspy.Predict(_Step)(task="solve: 2+2")
+        lm("solve: 2+2")
+
+        # An adapter called by itself has no module that would end.
+        dspy.settings.adapter(lm, {}, _Step, [], {"task": "solve: 2+2"})
+        lm("solve: 2+2")
+
+    assert _logged_reasoning(events) == ["Add them.", None, None, None]
+    assert callback._answer_formats == {}
+
+
+def test_callback_logs_response_an_adapter_cannot_handle(tmp_path) -> None:
+    """DSPy drops what a callback raises, and the event would be lost."""
+
+    class _Broken(dspy.XMLAdapter):
+        def parse(self, signature: Any, completion: str) -> dict[str, Any]:
+            raise RuntimeError("boom")
+
+    logger, events = _capture_events(tmp_path)
+    callback = LMLoggingCallback(logger=logger)
+    lm = dspy.LM(
+        "openai/fake", engine=_ScriptedEngine((TextPart(text="4"),)), cache=False
+    )
+
+    with (
+        dspy.context(lm=lm, adapter=_Broken(), callbacks=[callback]),
+        pytest.raises(RuntimeError, match="boom"),
+    ):
+        dspy.Predict(_Step)(task="solve: 2+2")
+
+    assert _find(events, "llm.response")["data"]["response_text"] == "4"
 
 
 def test_callback_logs_request_call_without_history(tmp_path) -> None:

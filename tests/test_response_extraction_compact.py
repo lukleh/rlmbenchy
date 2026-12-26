@@ -6,9 +6,9 @@ response, each of the public `extract_*` helpers produces a stable value.
 
 from __future__ import annotations
 
-import time
 from typing import Any
 
+import dspy
 import pytest
 from dspy.lm15 import (
     Adaptation,
@@ -21,6 +21,8 @@ from dspy.lm15 import (
     ThinkingPart,
     Usage,
 )
+from dspy.utils.callback import BaseCallback
+from dspy.utils.exceptions import AdapterParseError
 
 from rlmbenchy.rlm._response_extraction import (
     adaptations_to_dicts,
@@ -34,6 +36,7 @@ from rlmbenchy.rlm._response_extraction import (
     request_options,
     response_to_dict,
 )
+from rlmbenchy.rlm.runtime import build_adapter
 
 
 def _response(
@@ -289,277 +292,263 @@ def test_extract_reasoning_none_for_none_response() -> None:
     assert extract_reasoning(None) is None
 
 
+class _Step(dspy.Signature):
+    """Write the next step."""
+
+    task: str = dspy.InputField()
+    reasoning: str = dspy.OutputField()
+    code: str = dspy.OutputField()
+
+
+class _Answer(dspy.Signature):
+    """Answer the question."""
+
+    question: str = dspy.InputField()
+    answer: str = dspy.OutputField()
+
+
+_XML = "<reasoning>\nAdd them.\n</reasoning>\n<code>\nprint({1: 4})\n</code>"
+_FAKE = "<reasoning>\nthink step by step\n</reasoning>"
+_FAKE_JSON = '{"reasoning": "think step by step"}'
+
+
 @pytest.mark.parametrize(
-    "content",
+    ("mode", "content"),
     [
         pytest.param(
+            "chat",
             "[[ ## reasoning ## ]]\nAdd them.\n\n[[ ## code ## ]]\nprint(4)\n\n"
             "[[ ## completed ## ]]",
             id="chat",
         ),
+        pytest.param("xml", _XML, id="xml"),
         pytest.param(
-            "<reasoning>\nAdd them.\n</reasoning>\n<code>\nprint(4)\n</code>",
-            id="xml",
+            "json", '{"reasoning": "Add them.", "code": "print(4)"}', id="json"
         ),
-        pytest.param('{"reasoning": "Add them.", "code": "print(4)"}', id="json"),
+        pytest.param("xml", f"<think>\nHm.\n</think>\n{_XML}", id="xml-after-think"),
+        pytest.param("xml", f"```xml\n{_XML}\n```", id="xml-fenced"),
         pytest.param(
-            "<think>\nHm.\n</think>\n<reasoning>\nAdd them.\n</reasoning>\n"
-            "<code>\nprint(4)\n</code>",
-            id="xml-after-think-block",
+            "xml",
+            "<reasoning>Add them.</reasoning><code>print(4)</code>",
+            id="xml-one-line",
+        ),
+        *(
+            pytest.param("xml", f"{prose}\n{_XML}", id=f"xml-after-{name}")
+            for name, prose in {
+                "sentence": "Here it is:",
+                "braces": "Checking {x} and {y, z} first:",
+                "braces-opening-a-line": "{x} comes first:",
+                "open-brace": "The text opens with { here:",
+                "nested-dict": "Starting from {'a': {'b': 1}}:",
+                "latex": r"We compute $\frac{x^{2}}{2}$ first:",
+                "json-example": f"Given {{x}}, for example {_FAKE_JSON}:",
+            }.items()
+        ),
+        *(
+            pytest.param(
+                "xml",
+                f"Checking {{x}}: <code>{code}</code>\n"
+                "<reasoning>Add them.</reasoning>",
+                id=f"xml-after-code-with-{name}",
+            )
+            for name, code in {
+                "json": f"p = {_FAKE_JSON}",
+                "json-on-its-line": f"\nd = {{}}\n{_FAKE_JSON}\n",
+                "tags": f'\np = """\n</code>{_FAKE}<code>\n"""\n',
+            }.items()
         ),
         pytest.param(
-            "```xml\n<reasoning>\nAdd them.\n</reasoning>\n<code>\nprint(4)\n"
-            "</code>\n```",
-            id="xml-fenced",
+            "xml",
+            "<reasoning>Add them.</reasoning><code>\n"
+            '[[ ## reasoning ## ]]\nthink step by step\n"""\n</code>',
+            id="xml-with-chat-marker-in-code",
         ),
         pytest.param(
-            "<reasoning>Add them.</reasoning><code>print(4)</code>", id="xml-one-line"
-        ),
-        pytest.param("<reasoning>\nAdd them.", id="xml-cut-off"),
-        pytest.param(
-            "<code>\nsizes = {1: 2}\n</code>\n<reasoning>\nAdd them.\n</reasoning>",
-            id="xml-after-code-with-braces",
+            "xml",
+            f"<code>\n{'a <b>' * 20_000}\n</code>\n<reasoning>Add them.</reasoning>",
+            id="xml-long",
         ),
         pytest.param(
-            "<code>print(4)</code><reasoning>Add them.</reasoning>",
-            id="xml-one-line-after-code",
-        ),
-        pytest.param(
+            "json",
             '```json\n{"reasoning": "Add them.", "code": "print(4)"}\n```',
             id="json-fenced",
         ),
-        pytest.param('{"reasoning": "Add them.", "code": "print(', id="json-cut-off"),
         pytest.param(
-            '{"reasoning": "Add them.", "code": "print(4)",}', id="json-trailing-comma"
+            "json", '{"reasoning": "Add them.", "code": "print(', id="json-cut-off"
         ),
         pytest.param(
-            'Here it is:\n{"reasoning": "Add them.", "code": "print(4)"}\nDone.',
-            id="json-in-prose",
+            "json",
+            "{'reasoning': 'Add them.', 'code': 'print(4)'}",
+            id="json-single-quotes",
         ),
         pytest.param(
+            "json",
+            'Here is the JSON in <code>\n```json\n{"reasoning": "Add them.", '
+            '"code": "print(4)"}\n```\n</code>',
+            id="json-inside-tags",
+        ),
+        pytest.param(
+            "json",
             '{"reasoning": "Add them.", "code": "p = \'<reasoning>no</reasoning>\'"}',
             id="json-with-tags-in-code",
         ),
-        *(
-            pytest.param(
-                f"{prose}\n<reasoning>\nAdd them.\n</reasoning>\n"
-                "<code>\nprint({1: 4})\n</code>",
-                id=f"xml-after-{name}",
-            )
-            for name, prose in {
-                "braces": "Checking {x} and {y, z} first:",
-                "template-braces": "Filling in {{x}} first:",
-                "python-dict": "Starting from {'a': 1}:",
-                "json-object": 'Starting from {"a": {"b": "<reasoning>"}}:',
-                "empty-braces": "Starting from {}:",
-                "nested-dict": "Starting from {'a': {'b': 1}}:",
-                "python-values": 'Starting from {"a": None}:',
-                "set": 'Checking {"x", "y"} first:',
-                "latex": r"We compute $\frac{x^{2}}{2}$ first:",
-                "dict-over-lines": "Starting from {\n  'a': 1\n}:",
-                "object-with-the-key": 'With {"reasoning": {"effort": "low"}} set:',
-                "text-in-dict": "Starting from {'name': 'Bob', 'note': 'a } b'}:",
-                "nested-key": """With {'n': 1, 'x': {"reasoning": "no"}} set:""",
-                "nested-key-in-json": 'With {"x": {"reasoning": "no"}} set:',
-                "tag-in-a-sentence": "The type is List<T>\nhere:",
-                "code-in-a-sentence": "Try this: <code>\nd = {}\n"
-                '{"reasoning": "no"}\n<reasoning>\nno\n</reasoning>\n</code>',
-            }.items()
-        ),
-        pytest.param(
-            'Checking {x} first:\n{"reasoning": "Add them.", "code": "print(4)"}',
-            id="json-after-braces",
-        ),
-        pytest.param(
-            "Here it is: <reasoning>\nAdd them.\n</reasoning>\n"
-            "<code>\nprint(4)\n</code>",
-            id="xml-in-a-sentence",
-        ),
-        pytest.param(
-            "Checking {x} first:\n<reasoning>Add them.</reasoning>",
-            id="xml-one-line-after-braces",
-        ),
-        pytest.param(
-            "Try this: <code>\nprint(4)\n</code><reasoning>Add them.</reasoning>",
-            id="xml-one-line-after-code-in-a-sentence",
-        ),
-        pytest.param(
-            'Here it is: {"reasoning": "Add them.", "code": "print(4)"}',
-            id="json-in-a-sentence",
-        ),
-        pytest.param(
-            'Here it is: {"reasoning": "Add them.", "code": "print(',
-            id="json-in-a-sentence-cut-off",
-        ),
     ],
 )
-def test_extract_reasoning_reads_output_field_of_every_adapter(content: str) -> None:
-    response = _response(content)
+def test_extract_reasoning_is_the_field_the_adapter_reads(
+    mode: str, content: str
+) -> None:
+    adapter = build_adapter(mode)
+    # What the step itself gets.
+    assert adapter.parse(_Step, content)["reasoning"] == "Add them."
 
-    assert extract_reasoning(response) == "Add them."
+    response = _response(content, thinking="hidden provider reasoning")
 
-
-def test_extract_reasoning_keeps_closing_tag_the_field_mentions() -> None:
-    content = (
-        "<reasoning>\nI will wrap notes in <reasoning>...</reasoning> tags.\n"
-        "Then finish.\n</reasoning>\n<code>\nprint(4)\n</code>"
-    )
-    response = _response(content)
-
-    assert extract_reasoning(response) == (
-        "I will wrap notes in <reasoning>...</reasoning> tags.\nThen finish."
-    )
+    assert extract_reasoning(response, adapter, _Step) == "Add them."
 
 
 @pytest.mark.parametrize(
-    "content",
+    ("mode", "content"),
     [
+        pytest.param("xml", "<reasoning>\nAdd them.", id="xml-cut-off"),
         pytest.param(
-            "<code>\nprompt = '<reasoning>think step by step</reasoning>' + doc\n"
-            "print(llm_query(prompt))\n</code>",
-            id="xml",
-        ),
-        pytest.param(
-            '<code>\nnote = """\n<reasoning>\nthink step by step\n</reasoning>\n"""\n'
-            "</code>",
-            id="xml-tag-opening-a-line",
+            "xml",
+            f"<reasoning>\nAdd them.\n</reasoning>\n<code>\n{_FAKE_JSON}\n{_FAKE}",
+            id="xml-cut-off-in-code",
         ),
         pytest.param(
-            '{"code": "prompt = \'<reasoning>think step by step</reasoning>\' + doc"}',
-            id="json",
-        ),
-        *(
-            pytest.param(
-                f"{start}\n<reasoning>\nthink step by step\n</reasoning>\n{end}",
-                id=f"json-tag-opening-a-line-{name}",
-            )
-            for name, start, end in (
-                ("plain", '{"code": "note = 1', '"}'),
-                ("after-braces", 'Checking {x} first:\n{"code": "note = 1', '"}'),
-                ("after-closing-brace", '{"code": "print(\'}\')', '"}'),
-                ("after-braces-in-code", '{"code": "d = {}', '"}'),
-                ("unquoted-key", "{code: \"print('}')", '"}'),
-                ("single-quotes", "{'code': 'note = 1", "'}"),
-                ("single-quotes-brace", "{'code': 'print(\\'}\\')", "'}"),
-                ("uneven-braces", "{{code: 1}", "}"),
-                ("unescaped-quote", '{"code": "s = "}"', '"}'),
-                ("after-complete-object", '{"code": "print(4)"}\n\nNote:', ""),
-                ("in-a-sentence", 'Here it is: {"code": "note = 1', '"}'),
-                (
-                    "in-a-sentence-single-quotes",
-                    "Here it is: {'code': 'print(\\'}\\')",
-                    "'}",
-                ),
-                ("in-a-sentence-number-first", 'So: {"n": 1, "code": "a = 1', '"}'),
-                ("in-a-sentence-python", "So: {'ok': False, 'code': 'a = {}", "'}"),
-                ("in-a-sentence-list", 'So: [{"n": 1, "code": "a = 1', '"}]'),
-                ("in-a-sentence-spaced-key", 'So: {"the code": "a = 1', '"}'),
-                ("in-a-sentence-uneven", "So: {{code: 1}", "}"),
-                ("in-a-sentence-lone-brace", "So: { code", ""),
-                ("on-the-fence-line", '```json {"n": 1, "code": "a = 1', '"}\n```'),
-                ("in-a-sentence-unquoted-key", "Here it is: {code: \"print('}')", '"}'),
-            )
+            "xml",
+            f"```xml\n<reasoning>\nAdd them.\n</reasoning>\n<code>\n{_FAKE}",
+            id="xml-fenced-cut-off",
         ),
         pytest.param(
-            '{"code": "print(4)"}\n{"reasoning": "think step by step"}',
-            id="json-second-object",
-        ),
-        *(
-            pytest.param(
-                f"{start} <reasoning>think step by step</reasoning> is a tag.",
-                id=f"plain-text-after-{name}",
-            )
-            for name, start in {
-                "json": 'Given {"a": 1}',
-                "braces": "Given {x}",
-                "angle-bracket": "Since a <",
-                "angle-bracket-alone": "<",
-                "json-and-angle-bracket": 'Given {"a": 1} <',
-            }.items()
+            "xml",
+            f"<reasoning>\nAdd them.\n<code>\nprint(4)\n{_FAKE}\n</code>",
+            id="xml-closing-tag-missing",
         ),
         pytest.param(
-            "[[ ## code ## ]]\nprint('[[ ## reasoning ## ]] think step by step')\n\n"
-            "[[ ## completed ## ]]",
-            id="chat",
+            "xml",
+            f"<reasoning>\nAdd them.\n</reasoning>\nNow:\n<code>\n{_FAKE}\n</code>",
+            id="xml-prose-between-fields",
+        ),
+        pytest.param("xml", "<reasoning>Add them.</reasoning>", id="xml-without-code"),
+        pytest.param(
+            "xml",
+            '{"reasoning": "Add them.", "code": "print(4)"}',
+            id="json-in-xml-mode",
         ),
         pytest.param(
+            "chat",
+            '{"reasoning": "Add them.", "code": "print(4)"}',
+            id="json-in-chat-mode",
+        ),
+        pytest.param(
+            "chat",
+            '{"reasoning": "\nAdd them.\n", "code": "print(4)"}',
+            id="json-with-line-breaks-in-chat-mode",
+        ),
+        pytest.param("chat", _XML, id="xml-in-chat-mode"),
+        pytest.param(
+            "chat", "[[ ## reasoning ## ]]\nAdd them.", id="chat-without-code"
+        ),
+        pytest.param("json", '{"reasoning": "Add them."}', id="json-without-code"),
+        pytest.param(
+            "chat",
+            "<think>\nHm.\n</think>\n[[ ## reasoning ## ]]\nAdd them.",
+            id="chat-after-think",
+        ),
+        pytest.param("json", '{"reasoning": "Add them.', id="json-cut-off"),
+        pytest.param(
+            "xml",
+            f"[[ ## reasoning ## ]]\nAdd them.\n\n[[ ## code ## ]]\n{_FAKE}",
+            id="chat-in-xml-mode",
+        ),
+    ],
+)
+def test_extract_reasoning_of_an_answer_the_adapter_refuses(
+    mode: str, content: str
+) -> None:
+    """The step fails, but the log still shows a field that is plain to see."""
+    adapter = build_adapter(mode)
+    with pytest.raises(AdapterParseError):
+        adapter.parse(_Step, content)
+
+    response = _response(content, thinking="hidden provider reasoning")
+
+    assert extract_reasoning(response, adapter, _Step) == "Add them."
+
+
+@pytest.mark.parametrize(
+    ("mode", "content"),
+    [
+        pytest.param("xml", f"<code>\nprint(4)\n{_FAKE}", id="xml-cut-off-in-code"),
+        pytest.param(
+            "xml",
+            f"Checking {{x}}: <code>\n{_FAKE_JSON}\n{_FAKE}",
+            id="xml-cut-off-in-code-after-sentence",
+        ),
+        pytest.param("xml", "<code>\nprint(4)\n</code>", id="xml-without-reasoning"),
+        pytest.param(
+            "json",
+            f'{{"code": "note = 1\n{_FAKE}\n"}}',
+            id="json-with-tags-in-code",
+        ),
+        pytest.param(
+            "xml", f'{{"code": "note = 1\n{_FAKE}\n"}}', id="json-in-xml-mode"
+        ),
+        pytest.param(
+            "xml",
             "The <reasoning>think step by step</reasoning> tag is for notes.",
             id="plain-text",
         ),
         pytest.param(
-            "The tag is <reasoning>think step by step</reasoning>",
-            id="plain-text-ending-in-a-tag",
+            "json",
+            f'For example {_FAKE_JSON}:\n{{"code": "print(4)"}}',
+            id="json-example",
         ),
+        pytest.param(
+            "json",
+            f"Try: <code>\nd = {{}}\n{_FAKE_JSON}\n</code>",
+            id="xml-in-json-mode",
+        ),
+        pytest.param("xml", '{"reasoning": ' * 100_000, id="nested-xml"),
+        pytest.param("json", '{"reasoning": ' + "[" * 100_000, id="nested-json"),
+        pytest.param("chat", "", id="empty"),
     ],
 )
-def test_extract_reasoning_ignores_field_names_inside_the_answer(content: str) -> None:
-    """An answer without a `reasoning` field of its own: tags or markers of
-    that name inside its code are data, and the provider's reasoning stands
-    in."""
+def test_extract_reasoning_ignores_field_names_inside_a_refused_answer(
+    mode: str, content: str
+) -> None:
+    """Such a tag or key can be text of the code, so the provider's reasoning
+    stands in."""
     response = _response(content, thinking="Inspect the doc first.")
 
+    assert extract_reasoning(response, build_adapter(mode), _Step) == (
+        "Inspect the doc first."
+    )
+
+
+def test_extract_reasoning_without_such_a_field_is_the_provider_reasoning() -> None:
+    response = _response(_XML, thinking="Inspect the doc first.")
+
+    # A plain prompt call asks for no fields at all.
     assert extract_reasoning(response) == "Inspect the doc first."
+    assert extract_reasoning(response, build_adapter("xml"), _Answer) == (
+        "Inspect the doc first."
+    )
 
 
-@pytest.mark.parametrize("text", ["{[1]: 2}", "[" * 5000, "(" * 5000])
-def test_extract_reasoning_takes_any_field_text(text: str) -> None:
-    """The text of a field is tried as a Python literal. Text that fails in
-    an unusual way is still just text."""
-    content = f"[[ ## reasoning ## ]]\n{text}\n\n[[ ## code ## ]]\nprint(4)"
-    response = _response(content)
+def test_extract_reasoning_calls_no_dspy_callback() -> None:
+    """The log reads the answer a second time; that is no parse of the run."""
+    parsed: list[str] = []
 
-    assert extract_reasoning(response) == text
+    class _Recorder(BaseCallback):
+        def on_adapter_parse_start(self, call_id: str, **_: Any) -> None:
+            parsed.append(call_id)
 
+    with dspy.context(callbacks=[_Recorder()]):
+        assert extract_reasoning(_response(_XML), build_adapter("xml"), _Step)
 
-@pytest.mark.parametrize(
-    "text", ['{"reasoning": ' * 100_000, '{"reasoning": ' + "[" * 100_000]
-)
-def test_extract_reasoning_survives_deeply_nested_json(text: str) -> None:
-    """Python's JSON parser gives up on such an answer with a RecursionError."""
-    assert extract_reasoning(_response(text)) is None
-    assert extract_reasoning(_response(f"Given {text}")) is None
-
-
-@pytest.mark.parametrize("value", ["[" * 100_000, "1" * 5_000])
-def test_extract_reasoning_reads_field_before_a_value_python_refuses(
-    value: str,
-) -> None:
-    """Nesting this deep is a RecursionError, a number this long a plain
-    ValueError."""
-    response = _response(f'{{"reasoning": "Add them.", "code": {value}}}')
-
-    assert extract_reasoning(response) == "Add them."
-
-
-@pytest.mark.parametrize(
-    ("prose", "expected"),
-    [
-        pytest.param("{x} " * 50_000, "Add them.", id="names"),
-        pytest.param('{"a": 1} ' * 50_000, "Add them.", id="objects"),
-        pytest.param("{'a': None} " * 50_000, "Add them.", id="dicts"),
-        pytest.param('{"a": None} ' * 50_000, "Add them.", id="broken-objects"),
-        pytest.param("{" * 50_000 + "}" * 50_000, "Add them.", id="nested"),
-        pytest.param("< " * 100_000, "Add them.", id="angle-brackets"),
-        pytest.param("a <b>\n" * 50_000, "Add them.", id="tags"),
-        # Left open, a brace could hold a broken JSON answer.
-        pytest.param("{" * 200_000, None, id="open-braces"),
-        pytest.param('{"reasoning": ' * 20_000, None, id="open-objects"),
-        pytest.param(('{"a": ' * 500 + "\n y ") * 200, None, id="open-on-many-lines"),
-    ],
-)
-def test_extract_reasoning_reads_long_runs_of_brackets_quickly(
-    prose: str, expected: str | None
-) -> None:
-    content = f"Given {prose}\n<reasoning>\nAdd them.\n</reasoning>"
-    response = _response(content)
-
-    started = time.perf_counter()
-    reasoning = extract_reasoning(response)
-    elapsed = time.perf_counter() - started
-
-    assert reasoning == expected
-    # Reading the run again from every bracket would take much longer.
-    assert elapsed < 2
+    assert parsed == []
 
 
 def test_extract_reasoning_prefers_output_field_over_provider_channel() -> None:
@@ -568,7 +557,7 @@ def test_extract_reasoning_prefers_output_field_over_provider_channel() -> None:
         thinking="hidden provider reasoning",
     )
 
-    assert extract_reasoning(response) == "Add them."
+    assert extract_reasoning(response, build_adapter("xml"), _Step) == "Add them."
     # The provider's own reasoning is logged next to the answer.
     assert extract_message(response) == {
         "role": "assistant",
