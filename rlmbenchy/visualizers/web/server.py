@@ -54,7 +54,9 @@ def _resolve_file_name(root: Path, raw_name: str, expected_suffix: str) -> Path:
 
 
 def _json_bytes(payload: dict[str, Any]) -> bytes:
-    return json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
+    text = json.dumps(payload, ensure_ascii=False, indent=2)
+    # As in the log: half of a character stays the escape the model wrote.
+    return text.encode("utf-8", errors="backslashreplace")
 
 
 def _build_handler(

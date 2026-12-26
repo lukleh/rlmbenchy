@@ -14,6 +14,7 @@ from typing import Any, Literal
 
 import dspy
 import pytest
+from dspy.lm15 import DataPart
 
 from rlmbenchy.lm_config import is_subscription_model
 from rlmbenchy.logger.otel import domain_events_from_otel_records
@@ -589,32 +590,59 @@ def test_subscription_retry_of_an_unreadable_step_asks_for_the_schema(
 
 
 @pytest.mark.parametrize(
-    ("output_type", "answer"), [(Literal["yes", "no"], "yes"), (bool, True)]
+    ("output_type", "answer"),
+    [(Literal["yes", "no"], "yes"), (bool, True), (bool, False)],
 )
 def test_response_log_has_the_text_of_an_answer_dspy_returns_as_data(
     output_type: Any, answer: str | bool, wire: NativeWire
 ) -> None:
-    """For a schema with a choice or a boolean DSPy hands the answer back as
-    data, not as text. The log shows it all the same."""
+    """For a schema with a boolean or a choice of texts DSPy hands the answer
+    back as data, not as text. The log shows it all the same."""
     text = json.dumps({"answer": answer})
     wire.answer = lambda body: text
     signature = dspy.Signature("question -> answer").with_updated_fields(
         "answer", type_=output_type
     )
     callback, records = _request_log()
+    lm = _build(_PROFILES["model-chatgpt-gpt-6.2-sol_low"])
 
     with dspy.context(
-        lm=_build(_PROFILES["model-chatgpt-gpt-6.2-sol_low"]),
+        lm=lm,
         adapter=build_adapter("json"),
         callbacks=[callback],
     ):
         prediction = dspy.Predict(signature)(question="Is it?")
 
     assert prediction.answer == answer
+    (part,) = lm.history[-1]["response"].message.parts
+    assert isinstance(part, DataPart)
     (response,) = _events(records, "llm.response")
     assert json.loads(response["data"]["response_text"]) == {"answer": answer}
     message = response["data"]["response_message"]
     assert json.loads(message["content"]) == {"answer": answer}
+
+
+def test_subscription_answer_with_a_number_json_cannot_hold_is_a_failed_call(
+    wire: NativeWire,
+) -> None:
+    """DSPy checks the whole answer when it hands it back as data, also a
+    field the signature does not have."""
+    wire.answer = lambda body: '{"answer": false, "extra": 1e999}'
+    callback, records = _request_log()
+
+    with (
+        dspy.context(
+            lm=_build(_PROFILES["model-chatgpt-gpt-6.2-sol_low"]),
+            adapter=build_adapter("json"),
+            callbacks=[callback],
+        ),
+        pytest.raises(dspy.LMError, match="JSON-compatible"),
+    ):
+        dspy.Predict("question -> answer: bool")(question="Is it?")
+
+    assert len(wire.bodies) == 1
+    (error,) = _events(records, "llm.error")
+    assert error["data"]["error_type"] == "LMUnexpectedError"
 
 
 @pytest.mark.parametrize("stem", _SUBSCRIPTION_PROFILES)

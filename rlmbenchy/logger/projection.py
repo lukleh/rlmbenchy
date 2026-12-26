@@ -107,7 +107,8 @@ def _task_prompt_from_inputs(task_inputs: Any) -> str:
 
 def _parse_jsonl(path: Path) -> list[dict[str, Any]]:
     raw_entries: list[dict[str, Any]] = []
-    for line in path.read_text(encoding="utf-8").splitlines():
+    # Not splitlines(): it also splits at separators inside a text, like \u2028.
+    for line in path.read_text(encoding="utf-8").split("\n"):
         if not line.strip():
             continue
         payload = json.loads(line)

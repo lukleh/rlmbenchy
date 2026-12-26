@@ -157,9 +157,11 @@ class RLMLogger:
         if self._capture_trajectory:
             self._records.append(record)
         if self._save_to_disk and self.log_file_path:
-            with open(self.log_file_path, "a", encoding="utf-8") as f:
-                json.dump(record, f, ensure_ascii=False)
-                f.write("\n")
+            # UTF-8 cannot hold half of a character, which a model can write as
+            # an escape such as \ud800. "backslashreplace" keeps that escape.
+            line = json.dumps(record, ensure_ascii=False) + "\n"
+            with open(self.log_file_path, "ab") as f:
+                f.write(line.encode("utf-8", errors="backslashreplace"))
         if self.on_event is not None:
             self.on_event(record)
 

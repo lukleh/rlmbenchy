@@ -349,11 +349,12 @@ that neither LiteLLM nor the OpenAI SDK is installed.
 
 The metadata decides one thing in a run: the answer format DSPy asks for in
 `json` adapter mode, and when `auto` mode asks again in JSON format. A model it
-lists as taking a response schema gets a strict one. DSPy 3.5.1 lists the
-model of the ChatGPT profiles, which 3.5.0 did not, and none of the bundled
-OpenRouter, NVIDIA or local models. A profile of your own can name a listed
-model. If the provider refuses the schema, the step fails: DSPy does not ask
-again without it.
+lists as taking a response schema gets a strict one, except for a task whose
+output is a top-level `dict[str, T]`, which stays in plain JSON mode. DSPy
+3.5.1 lists the model of the ChatGPT profiles, which 3.5.0 did not, and none of
+the bundled OpenRouter, NVIDIA or local models. A profile of your own can name a
+listed model. If the provider refuses the schema, the step fails: DSPy does not
+ask again without it.
 
 With a schema, declare task outputs as `str`, a number, `bool`, `Literal`, a
 typed model or a top-level `dict[str, T]`. The schema DSPy writes for a bare

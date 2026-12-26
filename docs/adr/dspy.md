@@ -257,16 +257,19 @@ supersede it.
 DSPy 3.5.1 no longer depends on `orjson`, which has open security advisories
 and no fixed release. Every bundled profile was replayed on both versions with
 the network stubbed out, in every adapter mode, with good, malformed and failed
-answers. Prompts, results, step histories, retries and errors are the same.
-What differs:
+answers. Apart from what follows, prompts, results, step histories, retries and
+errors are the same:
 
 - The ChatGPT profiles get a strict JSON schema where they got plain JSON
   mode: in `json` adapter mode, and when `auto` mode asks again in JSON format.
   DSPy's new model metadata lists `gpt-6.2-sol` as taking one. The other
   bundled profiles send what they sent before. Results in JSON format are not
   strictly comparable with earlier runs.
-- For a schema with a `bool` or `Literal` output, DSPy hands the answer back as
-  data instead of text. The run log reads both.
+- For a schema with a `bool` output, or a `Literal` of several texts, DSPy hands
+  the answer back as data instead of text. The run log reads both. DSPy then
+  checks the whole answer: a number JSON cannot hold, such as `1e999` or `NaN`,
+  fails the call with `LMUnexpectedError`, also in a field nobody asked for.
+  3.5.0 ignored such a field.
 - DSPy loads its modules on first use, so importing it is faster and the first
   task of a process takes a fraction of a second longer.
 - Callbacks end in the reverse of the order they started in. This project
