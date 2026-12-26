@@ -34,6 +34,9 @@ def _oolong(answer_type: str, *values: str, **sides: str) -> dict[str, object]:
 _LESS = _oolong(
     "comparison", "less common than", subject="incorrect", reference="correct"
 )
+_MORE = _oolong(
+    "comparison", "more common than", subject="incorrect", reference="correct"
+)
 _BEFORE = _oolong(
     "comparison", "more common", subject="spam", reference="before 2024-12-20"
 )
@@ -94,6 +97,17 @@ _TIE = _oolong("label", "Sci/Tech", "World")
             "spam was more common before 2024-12-20, as compared to after 2024-12-20",
             _BEFORE,
         ),
+        ("incorrect is more common than correct (12 vs. 7)", _MORE),
+        ("incorrect is more common than correct, 12 to 7", _MORE),
+        (
+            "spam is more common before 2024-12-20 than after 2024-12-20 (12 vs. 7)",
+            _BEFORE,
+        ),
+        ("spam is more common before 2024-12-20 than after", _BEFORE),
+        ("spam is more common before 2024-12-20 than after that date", _BEFORE),
+        ("spam is more common before 2024-12-20 than after it", _BEFORE),
+        ("Answer: incorrect (12) is more common than correct (7)", _MORE),
+        ("Answer: correct (7) is less common than incorrect (12)", _MORE),
         ("same frequency as", _SAME),
         ("Answer: ham is the same frequency as spam", _SAME),
         ("Answer: spam is the same frequency as ham", _SAME),
@@ -136,6 +150,29 @@ def test_oolong_accepts_correct_answers(
         ("incorrect is less common than correct, or not", _LESS),
         ("incorrect is less common than spam (7 vs. 12)", _LESS),
         ("spam is more common after 2024-12-20 than before 2024-12-20", _BEFORE),
+        # A side in parentheses is named, not left out.
+        ("Answer: (correct) is more common than (incorrect)", _MORE),
+        ("Answer: label (correct) is more common than label (incorrect)", _MORE),
+        ("Answer: incorrect is more common than (spam)", _MORE),
+        ("Answer: incorrect is more common than (12)", _MORE),
+        ("Answer: (12) is more common than (7)", _MORE),
+        ("Answer: correct (12) is more common than incorrect (7)", _MORE),
+        ("Answer: spam is more common (after 2024-12-20)", _BEFORE),
+        # Filler that takes the answer back.
+        ("incorrect is more common than correct, maybe less", _MORE),
+        ("incorrect is more common than correct, actually no", _MORE),
+        ("incorrect is more common than correct, which is false", _MORE),
+        ("incorrect is more common than correct, while correct is commoner", _MORE),
+        ("incorrect is more common than correct (actually less)", _MORE),
+        (
+            "incorrect is more common than correct (actually it is the other way round)",
+            _MORE,
+        ),
+        (
+            "spam is more common before 2024-12-20 than after 2024-12-20, or not",
+            _BEFORE,
+        ),
+        ("spam is more common before 2024-12-20 than after 2024-12-21", _BEFORE),
         ("Answer: spam is more common than ham", _SAME),
         ("more common", _SAME_BEFORE),
     ],
@@ -234,6 +271,30 @@ def test_normalized_rejects_a_different_answer(answer: str | None, gold: str) ->
 @pytest.mark.parametrize("filler", ["\n" * 50_000, "| --- | --- |\n" * 10_000])
 def test_long_runs_without_words_are_scored_quickly(filler: str) -> None:
     started = time.perf_counter()
-    assert _is_correct(f"{filler}Answer: 1988", {"kind": "normalized", "value": "1988"})
+    assert _is_correct(
+        f"Answer: 1988\n{filler}", {"kind": "normalized", "value": "1988"}
+    )
+    # Reading the run again from every line would take a minute or more.
+    assert time.perf_counter() - started < 5
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "incorrect is more common than correct, 1 to 2" + ",3 to 4" * 25 + " x",
+        "incorrect, 1 to 2" + ",3 to 4" * 25 + " x is more common than correct",
+    ],
+)
+def test_runs_of_counts_have_one_reading(answer: str) -> None:
+    started = time.perf_counter()
+    assert not _is_correct(f"Answer: {answer}", _MORE)
+    # Trying every way to split the counts doubles the time with each count.
+    assert time.perf_counter() - started < 1
+
+
+@pytest.mark.parametrize("filler", ["\n" * 100_000, "> \n" * 100_000])
+def test_long_runs_before_a_user_id_are_scored_quickly(filler: str) -> None:
+    started = time.perf_counter()
+    assert _is_correct(f"{filler}User: 41", _oolong("user", "41"))
     # Reading the run again from every line would take a minute or more.
     assert time.perf_counter() - started < 5

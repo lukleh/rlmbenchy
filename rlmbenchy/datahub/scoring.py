@@ -207,34 +207,40 @@ def _stated_oolong_answer(answer_text: str, answer_type: str) -> str:
     pattern = rf"\b(?:answer|{prefix})\s*:"
     if answer_type == "user":
         # Inside a line, "user ID:" can belong to a remark about another user.
-        pattern += r"|^[\s>-]*user\s+id\s*:"
+        pattern += r"|^[ \t>-]*user\s+id\s*:"
     stated = re.split(pattern, text, flags=re.IGNORECASE | re.MULTILINE)
     if len(stated) > 1:
         text = stated[-1].strip().split("\n", 1)[0]
     return _clean_oolong_text(text)
 
 
+# A number cannot end in a separator or give one back, so that a long line of
+# counts has only one reading.
+_OOLONG_NUMBER = r"\d+(?:[.,]\d+)*+%?"
+# Two counts, as in "12 vs. 7". A single number could be a name.
+_OOLONG_COUNTS = rf"{_OOLONG_NUMBER}(?: (?:vs\.?|versus|to) {_OOLONG_NUMBER})+"
+_OOLONG_FILLER = rf"\s*\({_OOLONG_COUNTS}\)|,\s*(?:{_OOLONG_COUNTS}|by far)"
+
+
 def _names_side(text: str, side: str) -> bool:
     """Tell whether text names one side of a comparison, or leaves it out.
 
-    Filler around the name is ignored: "the label X", "X (12 vs. 7)", "X, by far"
-    and, for a period, "before D than after D". A remark that could take the
-    answer back is not filler.
+    Known filler around the name is ignored: "the label X", "X (12)",
+    "X (12 vs. 7)", "X, by far" and, for a period, "before D than after D". Any
+    other remark could take the answer back, or be the name of another side,
+    so it is not filler.
     """
     if text in ("", side):
         return True
     text = re.sub(r"^(?:the )?(?:label )?", "", text)
-    text = re.sub(r"\s*\([^()]*\)$", "", text)
+    filler = _OOLONG_FILLER
     if side.startswith("before "):
-        text = re.sub(
-            r",?\s+(?:than|as|(?:as )?compared (?:to|with)) after\b.*$", "", text
-        )
-    if text in ("", side):
-        return True
-    name, comma, remark = text.partition(", ")
-    return bool(
-        comma and name == side and not re.search(r"\b(?:not|or|but|unless)\b", remark)
-    )
+        period = re.escape(side.removeprefix("before "))
+        than = r"|,?\s+(?:than|as|(?:as )?compared (?:to|with)) after"
+        filler += rf"{than}(?: (?:{period}|that date|it))?"
+    # One count may follow the name, as in "X (12)". Alone it could be a name.
+    name = rf"{re.escape(side)}(?: \({_OOLONG_NUMBER}\))?"
+    return re.fullmatch(rf"(?:{name})?(?:{filler})*", text) is not None
 
 
 def _oolong_relation(text: str, *, subject: str, reference: str) -> str | None:
