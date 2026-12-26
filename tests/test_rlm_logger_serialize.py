@@ -3,8 +3,12 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from rlmbenchy.logger.otel import domain_events_from_otel_records
+from rlmbenchy.logger.projection import normalize_run
 from rlmbenchy.logger.rlm_logger import RLMLogger, _serialize_value
+from rlmbenchy.visualizers.web.server import _json_bytes
 
 
 def test_serialize_value_emits_sets_as_sorted_lists() -> None:
@@ -126,3 +130,30 @@ def test_run_metadata_in_the_log_holds_no_credential(tmp_path: Path) -> None:
     raw = Path(logger.log_file_path).read_text(encoding="utf-8")
     assert "secret" not in raw
     assert "KEY_NAME" in raw
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "half an emoji: \ud83d",
+        "a\u2028b",
+        "a\u2029b",
+        "a\u0085b",
+        "a\r\nb",
+        "Příliš 😀",
+    ],
+)
+def test_any_text_in_the_log_is_read_back_and_shown(tmp_path: Path, text: str) -> None:
+    """A model can answer with half of a character, which UTF-8 cannot hold, or
+    with a separator that Python counts as the end of a line."""
+    logger = RLMLogger(log_dir=tmp_path, file_name="test")
+    logger.log_metadata({"config": {"note": text}})
+    logger.log({"event_type": "llm.response", "data": {"response_text": "next"}})
+
+    assert logger.log_file_path is not None
+    run = normalize_run(Path(logger.log_file_path))
+
+    assert run["run_started"]["config"]["note"] == text
+    # The start of the run is not counted.
+    assert run["summary"]["event_count"] == 1
+    assert json.loads(_json_bytes(run)) == run

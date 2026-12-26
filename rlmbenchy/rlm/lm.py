@@ -129,7 +129,7 @@ class ProfileLM(dspy.LM):
     def update_history(self, entry: dict[str, Any]) -> None:
         """Record the call, then fail it when the response is no answer.
 
-        On the subscription route DSPy 3.5.0 reads a stream that ends in
+        On the subscription route DSPy reads a stream that ends in
         ``response.failed`` as a finished answer: the text so far, usually
         none, and an empty usage record. A completed response reports its
         tokens. On a Chat Completions route it reads a body without
@@ -148,14 +148,14 @@ class ProfileLM(dspy.LM):
             if any(_has_no_usage(response) for response in responses):
                 raise dspy.LMProviderError(
                     "The ChatGPT backend ended the response without a usage record, "
-                    "which is how DSPy 3.5.0 returns a failed response "
+                    "which is how DSPy returns a failed response "
                     "(`response.failed`). The reason is not available.",
                     model=self.model,
                     provider="openai-codex",
                 )
         elif any(_has_no_choices(response) for response in responses):
             raise dspy.LMServerError(
-                "The provider answered without any choices, which DSPy 3.5.0 "
+                "The provider answered without any choices, which DSPy "
                 "returns as an empty answer.",
                 model=self.model,
             )

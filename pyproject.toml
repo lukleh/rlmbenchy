@@ -20,7 +20,7 @@ classifiers = [
     "Programming Language :: Python :: 3.13",
 ]
 dependencies = [
-    "dspy==3.5.0",
+    "dspy==3.5.1",
     "python-dotenv>=1.0.1",
     "rich>=13.9.0",
     "datasets>=3.0.0",

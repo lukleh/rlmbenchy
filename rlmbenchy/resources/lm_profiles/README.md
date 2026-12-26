@@ -241,8 +241,9 @@ ChatGPT/Codex via your ChatGPT subscription:
   reasoning summary is always requested; `reasoning.summary` in a profile
   names another one. The system prompt of a step goes out as
   `instructions`; a plain prompt call gets DSPy's default instructions.
-  Requests identify their originator as `lm15`. In `json` adapter mode DSPy
-  also asks for a JSON object (`text.format`).
+  Requests identify their originator as `lm15`. In `json` adapter mode, and
+  when `auto` mode asks again in JSON format, DSPy also sends a strict JSON
+  schema of the answer (`text.format`). See "Model metadata" below.
 - The run seed is not sent: the Responses wire has no field for it. DSPy
   records that, and the run log lists it under `adaptations` of each
   `llm.response` (`config.seed` / `dropped`).
@@ -252,7 +253,7 @@ ChatGPT/Codex via your ChatGPT subscription:
   usage record, which is how a failed response looks. `temperature` and `top_p`
   are sent as written, and the backend has rejected them, so leave them
   out. No default temperature is filled in for these profiles.
-- A response that ends in `response.failed` is a failed call. DSPy 3.5.0
+- A response that ends in `response.failed` is a failed call. DSPy
   returns such a stream as an answer with no text and no usage record, so
   the `dspy.LM` subclass `build_lm` returns (`ProfileLM`) raises
   `dspy.LMProviderError` for a response without usage. The run log
@@ -346,10 +347,18 @@ socket refused, that importing `rlmbenchy` sets the variable and that an LM
 can then be built and asked about its capabilities. The same file checks
 that neither LiteLLM nor the OpenAI SDK is installed.
 
-Nothing in a run depends on that metadata today. The step prompt asks every
-model for a `reasoning` field (it is a plain text field, not
-`dspy.Reasoning`), and DSPy lists none of the bundled OpenRouter, NVIDIA or
-local models as taking a response schema.
+The metadata decides one thing in a run: the answer format DSPy asks for in
+`json` adapter mode, and when `auto` mode asks again in JSON format. A model it
+lists as taking a response schema gets a strict one, except for a task whose
+output is a top-level `dict[str, T]`, which stays in plain JSON mode. DSPy
+3.5.1 lists the model of the ChatGPT profiles, which 3.5.0 did not, and none of
+the bundled OpenRouter, NVIDIA or local models. A profile of your own can name a
+listed model. If the provider refuses the schema, the step fails: DSPy does not
+ask again without it.
+
+With a schema, declare task outputs as `str`, a number, `bool`, `Literal`, a
+typed model or a top-level `dict[str, T]`. The schema DSPy writes for a bare
+`dict`, or a `dict` inside a list or a model, allows only an empty object there.
 
 LiteLLM is not installed. The variable keeps its LiteLLM name because DSPy
 reads it under that name.

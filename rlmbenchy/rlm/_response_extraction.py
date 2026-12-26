@@ -138,9 +138,15 @@ def _first(response: Any) -> Response | None:
     return response if isinstance(response, Response) else None
 
 
-def _text(response: Response, part_type: type[TextPart | ThinkingPart]) -> str:
+def _answer(response: Response) -> str:
+    """The answer text. DSPy hands some answers in JSON format back as data."""
+
+    return response_text(response) or ""
+
+
+def _thinking(response: Response) -> str:
     return "".join(
-        part.text for part in response.message.parts if isinstance(part, part_type)
+        part.text for part in response.message.parts if isinstance(part, ThinkingPart)
     )
 
 
@@ -179,7 +185,7 @@ def extract_preview(response: Any, outputs: Any = None) -> str:
     """The answer text of the response. Falls back to DSPy outputs."""
 
     first = _first(response)
-    preview = _text(first, TextPart) if first is not None else ""
+    preview = _answer(first) if first is not None else ""
     return preview or lm_outputs_preview(outputs)
 
 
@@ -201,10 +207,8 @@ def extract_reasoning(
         return None
     written = None
     if adapter is not None and signature is not None:
-        written = _output_field_text(
-            response_text(first) or "", "reasoning", adapter, signature
-        )
-    return written or _text(first, ThinkingPart).strip() or None
+        written = _output_field_text(_answer(first), "reasoning", adapter, signature)
+    return written or _thinking(first).strip() or None
 
 
 def extract_message(response: Any) -> dict[str, Any] | None:
@@ -215,9 +219,9 @@ def extract_message(response: Any) -> dict[str, Any] | None:
         return None
     message: dict[str, Any] = {
         "role": first.message.role,
-        "content": _text(first, TextPart),
+        "content": _answer(first),
     }
-    thinking = _text(first, ThinkingPart)
+    thinking = _thinking(first)
     if thinking:
         message["reasoning_content"] = thinking
     return message
@@ -642,9 +646,7 @@ def history_entry_for_logged_call(lm: Any, outputs: Any) -> dict[str, Any] | Non
 def lm_outputs_preview(outputs: Any) -> str:
     if isinstance(outputs, Response):
         # A request call returns the canonical response; its text may be empty.
-        return "".join(
-            part.text for part in outputs.message.parts if isinstance(part, TextPart)
-        )
+        return _answer(outputs)
     if isinstance(outputs, list) and outputs:
         first = outputs[0]
         if isinstance(first, dict):

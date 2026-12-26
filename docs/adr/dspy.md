@@ -13,7 +13,7 @@ decisions made per-file without the bigger picture.
 
 ## Current DSPy Surface
 
-Where DSPy appears today (updated for DSPy 3.5.0):
+Where DSPy appears today (updated for DSPy 3.5.1):
 
 - `rlmbenchy/rlm/rlm.py` — `class RLM(dspy.Module)`; uses
   `dspy.Signature`, `dspy.Tool`, and DSPy's REPL primitives
@@ -74,10 +74,12 @@ swaps it for a provider's native reasoning.
 
 ## What We Pay
 
-- Version pin at `dspy==3.5.0` — any DSPy bump must be treated as
-  a surface-area review. The 3.2.1 → 3.5.0 bump replaced the LM extension
-  point (`forward()` overrides became engines), the callback inputs, and
-  the history entries, and most of it did not fail loudly.
+- Version pin at `dspy==3.5.1` — any DSPy bump must be treated as
+  a surface-area review. It also brings new model metadata, which can change
+  what a profile sends without any change in code. The 3.2.1 → 3.5.0 bump
+  replaced the LM extension point (`forward()` overrides became engines), the
+  callback inputs, and the history entries, and most of it did not fail
+  loudly.
 - Imports from DSPy modules that are not part of its documented API. A
   DSPy bump can move or change any of them without notice:
   - `rlmbenchy/rlm/rlm.py`: `dspy.adapters.utils` (`parse_value`,
@@ -96,8 +98,8 @@ swaps it for a provider's native reasoning.
     at a temporary directory there.
   - `rlmbenchy/rlm/lm.py`: `build_request`, `select_backend` and
     `LM15Engine`, to check the settings of a sub-model without a request.
-  `rlmbenchy/rlm/_response_extraction.py` imports only public names
-  (`dspy.lm15`).
+  - `rlmbenchy/rlm/_response_extraction.py`: `response_text` from
+    `dspy.clients.call_result`.
 - `ProfileLM` leans on one DSPy behaviour that is not documented as a
   contract: `update_history` is called once for every call, before the call
   returns and inside the callbacks. See the section on the ChatGPT route.
@@ -193,7 +195,8 @@ What DSPy now owns, and how it differs from our transport:
   as written. Our transport left out the seed, a token limit and the
   sampling settings without a word, and sent a summary only when the
   profile named one.
-- In `json` adapter mode DSPy asks the backend for a JSON object.
+- In `json` adapter mode DSPy asks the backend for an answer that fits a
+  strict JSON schema; see "The 3.5.1 Upgrade".
 - DSPy marks the route experimental.
 
 What we add, in `rlmbenchy/rlm/lm.py` and the profile loader:
@@ -205,7 +208,7 @@ What we add, in `rlmbenchy/rlm/lm.py` and the profile loader:
   The loader's default `api_base` and default temperature are not applied
   to these profiles, and `api_key` / `api_key_env` are refused because DSPy
   would ignore them.
-- A response without a usage record is a failed call. DSPy 3.5.0 returns a
+- A response without a usage record is a failed call. DSPy returns a
   stream that ends in `response.failed` as a finished answer with no text
   and empty usage; `tests/test_dspy_lm_auth.py` pins that behaviour so that
   a DSPy fix is noticed. `ProfileLM.update_history` raises
@@ -226,7 +229,7 @@ What we add, in `rlmbenchy/rlm/lm.py` and the profile loader:
 **Date:** 2026-12-10
 
 With both changes above in place nothing imported LiteLLM any more, so the
-dependency is `dspy==3.5.0` without the `litellm` extra and without a
+dependency is plain `dspy` without the `litellm` extra and without a
 LiteLLM pin. LiteLLM, the OpenAI SDK and the sixteen packages only they
 needed (boto3, tiktoken, tokenizers, jinja2 and others) are no longer
 installed: `uv.lock` went from 83 packages to 65.
@@ -241,11 +244,36 @@ Two things keep a LiteLLM name without LiteLLM:
   LiteLLM where it is installed, for example in an environment that has it
   for another package; naming the engine keeps a run the same there.
 
-The sections below describe the state after the 3.5.0 upgrade and before
-these three changes. Where they mention LiteLLM, the LiteLLM engine,
+The section "The 3.5.0 Upgrade" below describes the state after that upgrade
+and before these three changes. Where it mentions LiteLLM, the LiteLLM engine,
 `extra_body`, `reasoning_effort`, LiteLLM's model list,
 `ChatGPTResponsesEngine` or the ChatGPT transport, the sections above
-supersede them.
+supersede it.
+
+## The 3.5.1 Upgrade, Checked Against 3.5.0
+
+**Date:** 2026-12-26
+
+DSPy 3.5.1 no longer depends on `orjson`, which has open security advisories
+and no fixed release. Every bundled profile was replayed on both versions with
+the network stubbed out, in every adapter mode, with good, malformed and failed
+answers. Apart from what follows, prompts, results, step histories, retries and
+errors are the same:
+
+- The ChatGPT profiles get a strict JSON schema where they got plain JSON
+  mode: in `json` adapter mode, and when `auto` mode asks again in JSON format.
+  DSPy's new model metadata lists `gpt-6.2-sol` as taking one. The other
+  bundled profiles send what they sent before. Results in JSON format are not
+  strictly comparable with earlier runs.
+- For a schema with a `bool` output, or a `Literal` of several texts, DSPy hands
+  the answer back as data instead of text. The run log reads both. DSPy then
+  checks the whole answer: a number JSON cannot hold, such as `1e999` or `NaN`,
+  fails the call with `LMUnexpectedError`, also in a field nobody asked for.
+  3.5.0 ignored such a field.
+- DSPy loads its modules on first use, so importing it is faster and the first
+  task of a process takes a fraction of a second longer.
+- Callbacks end in the reverse of the order they started in. This project
+  installs one.
 
 ## The 3.5.0 Upgrade, Checked Against 3.2.1
 
@@ -317,8 +345,7 @@ Three rarer texts that the model reads in its step history differ too:
   pydantic's message.
 
 The `xml` adapter mode is new with 3.5 and stricter than the others: DSPy's
-XML adapter fails a step whose `<reasoning>` element is empty or that
-carries a field the signature does not have.
+XML adapter fails a step that carries a field the signature does not have.
 
 In the run log, `reasoning_text` of `llm.response` is the `reasoning` field
 the model wrote whenever the prompt asked for one, on every transport. The

@@ -316,11 +316,11 @@ Three producers, each at its natural boundary:
 - For an `n > 1` call the token counts and the cost cover every candidate. A
   figure that one candidate lacks is left out, not summed from the rest.
 - A Chat Completions answer without any `choices` is logged as `llm.error`
-  with `error_type` `LMServerError`. DSPy 3.5.0 hands it back as an empty
+  with `error_type` `LMServerError`. DSPy hands it back as an empty
   answer.
 - A ChatGPT subscription call whose response carries no usage record is
   logged as `llm.error` with `error_type` `LMProviderError`, not as an
-  `llm.response`: that is how DSPy 3.5.0 hands back a response the backend
+  `llm.response`: that is how DSPy hands back a response the backend
   failed.
 - `provider_response` on `llm.response` is the provider's own response
   body. `response_message` holds the answer text and, as
