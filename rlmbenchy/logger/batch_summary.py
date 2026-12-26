@@ -1,7 +1,7 @@
 """Batch summary file: the accuracy of one multi-task run.
 
 The runner writes it next to the per-task logs, and the web viewer shows it
-for every log of that batch. It only repeats what those logs hold.
+for every log of that batch.
 """
 
 from __future__ import annotations

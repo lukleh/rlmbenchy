@@ -25,8 +25,8 @@ Logs:
 - Records are append-only. Summaries are derived when a log is read, so that the
   CLI, TUI and web viewer agree; never write them into the events.
 - Old log formats are dropped, not supported.
-- A run is an envelope around tasks and holds one task today. Keep the two
-  apart, so that a run with several tasks does not need a new schema.
+- Keep runs and tasks apart, even while a run holds a single task, so that a run
+  with several tasks does not need a new schema.
 
 Workloads:
 
@@ -40,4 +40,3 @@ Workloads:
   config, split, row and query index. A source id is unique only within one
   view.
 - A lookup of one task id must find it beyond any row or task limit.
-- A new workload directory needs a `README.md` and a `setup.md`.

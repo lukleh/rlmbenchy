@@ -40,6 +40,8 @@ Platform API and may change without notice.
   a lock in `~/.cache/lm15/locks` that the Codex CLI does not take. If
   `auth.json` is a symlink, the refresh replaces the link with a file and leaves
   the old login where it pointed.
+- DSPy sends the subscription token to whatever address it is given. Never weaken
+  the checks that refuse an `api_base` for these profiles.
 - DSPy always asks for a reasoning summary, uses `lm15` as originator, and sends
   default instructions with a call that has no system prompt. It does not send
   the run seed.

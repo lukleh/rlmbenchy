@@ -2,7 +2,7 @@
 
 The transcripts and the tasks are yours; the repository has neither.
 
-1. Put each transcript into `<root>/<64 hex characters>/transcript.txt`, one
+1. Put each transcript into `<root>/<64 lowercase hex characters>/transcript.txt`, one
    segment per line.
 2. Copy `tasks.example.json` and edit it.
 3. Name both in the `transcripts.toml` that `rlmbenchy paths` names:

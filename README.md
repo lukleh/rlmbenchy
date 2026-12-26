@@ -10,7 +10,8 @@ research software.
 
 - Python 3.12 or 3.13
 - [uv](https://docs.astral.sh/uv/)
-- Docker, unless you run with `--repl-backend local` (see the warning below)
+- Docker, unless the run profile or `--repl-backend` selects the local REPL (see
+  the warning below)
 
 ## Quick Start
 
@@ -41,8 +42,8 @@ uv run python -m rlmbenchy.visualizers.web
 uv run python -m rlmbenchy.visualizers.tui
 ```
 
-The smoke profiles call OpenRouter and need `OPENROUTER_API_KEY`, in the
-environment, in `.env`, or in `secrets.toml`:
+This example calls OpenRouter and needs `OPENROUTER_API_KEY`, in the environment,
+in `.env`, or in `secrets.toml`:
 
 ```toml
 [providers.openrouter]
@@ -104,11 +105,12 @@ Keep signatures, tools and clients of your domain in your application;
   credentials and incur provider usage.
 - `LocalProcessReplRuntime` executes model-generated Python with the current
   user's filesystem, network, and environment access. Use it only with models
-  and inputs you trust. The Docker backend provides a more isolated runtime.
+  and inputs you trust. The Docker backend provides a more isolated runtime. A
+  run profile can select the local one, so read it before you run it.
 - JSONL logs intentionally preserve configuration, prompts, generated code,
   model responses, and tool results for reproducibility. Do not run sensitive
   inputs unless storing those details in the configured log directory is
-  acceptable.
+  acceptable. Only credentials under well-known names are redacted.
 - The web viewer has no authentication and defaults to `127.0.0.1`. Binding it
   to `0.0.0.0` can expose complete run logs to other machines on the network.
 - Remote dataset workloads download data under the upstream dataset's terms.
