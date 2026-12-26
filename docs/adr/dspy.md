@@ -31,7 +31,7 @@ between 3.2.1 and 3.5.0 did not fail loudly.
    change without notice:
 
    ```bash
-   rg "dspy\.(adapters|clients|primitives|utils|_vendor)" rlmbenchy tests
+   rg "dspy\.(adapters|clients|predict|primitives|utils|_vendor)" rlmbenchy tests
    ```
 
 2. Compare what the bundled profiles send before and after. New model metadata

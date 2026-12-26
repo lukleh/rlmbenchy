@@ -26,7 +26,10 @@ This is experimental research software.
 - **Workloads**: long-context and reasoning benchmarks (OOLONG, BrowseComp-Plus,
   LongBench-v2 code questions, LongCoT), a needle-in-a-haystack generator,
   subtitle translation, questions over your own transcripts, and small checks.
-  LongCoT runs are not scored; most others are.
+  Runs of OOLONG, BrowseComp-Plus, LongBench-v2, the needle generator, the
+  subtitles and `check_adapter_matrix` are scored. LongCoT, `oolong_pairs`,
+  `check_contract` and the bundled `tasks_v0` are not. Your own tasks for
+  `tasks_v0` and `transcripts` are scored when you give them an answer.
 - **LM profiles**: ready settings for models on OpenRouter, NVIDIA, a local
   llama.cpp server, and a ChatGPT subscription (experimental).
 - **Logs and viewers**: every run is a JSONL file that you can open in a web or a
@@ -68,16 +71,19 @@ the key in `secrets.toml`:
 api_key = "..."
 ```
 
-Then run one small task and open its log in the browser:
+Then let the model find one value in 120 generated lines, and open the log in the
+browser:
 
 ```bash
-uv run rlmbenchy run --config config/run_profiles/smoke-3-tasks-v0-oss.toml
+uv run rlmbenchy run --config config/run_profiles/smoke-4-s-niah-oss.toml
 uv run python -m rlmbenchy.visualizers.web
 ```
 
-The run ends with a count of correct answers. The other files in
+The run ends with a summary; `correctness 1/1` means that the answer was right.
+The other files in
 [`config/run_profiles/`](https://github.com/lukleh/rlmbenchy/tree/main/config/run_profiles)
-run the other workloads; copy one to make your own.
+run the other workloads; copy one to make your own. The wheel does not contain
+them, so if you installed it, download a file from there first.
 
 More commands:
 

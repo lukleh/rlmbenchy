@@ -46,8 +46,9 @@ uv run pytest -q -m live_data
 
 Start Docker before you run the suite; the Docker REPL tests need it.
 
-Never edit the web viewer's `static/app.js`: the build generates it from
-`src/app.ts`. Rebuild and commit it with every change there.
+Never edit `rlmbenchy/visualizers/web/static/app.js`: the build generates it from
+`rlmbenchy/visualizers/web/src/app.ts`. Rebuild and commit it with every change
+there.
 
 ## Pull requests
 

@@ -22,8 +22,9 @@ Logs:
 
 - A run can be reconstructed from its log file alone. No load-bearing state
   lives only in memory.
-- Records are append-only. Summaries are derived when a log is read, so that the
-  CLI, TUI and web viewer agree; never write them into the events.
+- Records are append-only. Rollups over child events are derived when a log is
+  read, so that the CLI, TUI and web viewer agree; never repeat them in the events
+  that finish a step, task or run.
 - Old log formats are dropped, not supported.
 - Keep runs and tasks apart, even while a run holds a single task, so that a run
   with several tasks does not need a new schema.
@@ -39,4 +40,6 @@ Workloads:
 - Build the id of a dataset task from everything that makes it distinct, such as
   config, split, row and query index. A source id is unique only within one
   view.
-- A lookup of one task id must find it beyond any row or task limit.
+- A lookup of one task id must find it beyond any row or task limit. For a large
+  or remote source, check the id while reading the rows and stop at the match; do
+  not build all tasks first.

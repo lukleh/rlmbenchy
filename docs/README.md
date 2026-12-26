@@ -9,5 +9,6 @@ change with the code belongs in the code.
 - [`adr/dspy.md`](adr/dspy.md): why DSPy, and how to upgrade it.
 - [LM profiles](../rlmbenchy/resources/lm_profiles/README.md): how DSPy and the
   providers behave.
+- [`schemas/`](schemas/otel-log-v1.schema.json): the JSON Schema of a log record.
 - [Review notes](guides/REVIEW_PROMPT_ADDITIONS.md)
 - [`reference/`](reference/README.md): the RLM paper and reading notes.
