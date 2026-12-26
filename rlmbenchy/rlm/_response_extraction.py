@@ -51,13 +51,25 @@ _XML_OPENING_TAG_RE = re.compile(r"<([A-Za-z_][A-Za-z0-9_]*)\s*>")
 # What follows the closing tag of a field: another field, a closing code fence,
 # or the end of the answer.
 _XML_FIELD_END_RE = re.compile(r"\s*(?:<[A-Za-z_]|```|\Z)")
+# Braces in prose, such as {x}, {{x}} or {'a': 1}, closed on their own line. With a
+# double quote inside they could be the start of a broken JSON answer, whose code
+# holds the closing brace.
+_PROSE_BRACES_RE = re.compile(r"\{++[^{}\"\n]*+\}++")
 
 
-def _json_field_text(text: str, start: int, field_name: str) -> str | None:
-    """A string field of the JSON object that begins at ``start``."""
+def _json_field_text(
+    text: str, start: int, field_name: str
+) -> tuple[str | None, int | None]:
+    """A string field of the JSON object that begins at ``start``, and the
+    position after the object.
 
+    The position is None where reading has to stop: the field was found, or
+    the object is broken and its end unknown.
+    """
+
+    end = None
     try:
-        parsed, _ = json.JSONDecoder().raw_decode(text, start)
+        parsed, end = json.JSONDecoder().raw_decode(text, start)
     except (ValueError, RecursionError):
         # DSPy's JSON adapter repairs an answer that was cut off or is not
         # quite JSON. Its leading field is still readable in that case.
@@ -65,15 +77,15 @@ def _json_field_text(text: str, start: int, field_name: str) -> str | None:
             rf'\{{\s*"{re.escape(field_name)}"\s*:\s*("(?:[^"\\]|\\.)*")', re.DOTALL
         ).match(text, start)
         if leading is None:
-            return None
+            return None, None
         try:
             parsed = {field_name: json.loads(leading.group(1), strict=False)}
         except ValueError:
-            return None
-    value = parsed.get(field_name) if isinstance(parsed, dict) else None
-    if isinstance(value, str):
-        return value.strip() or None
-    return None
+            return None, None
+    if field_name not in parsed:
+        return None, end
+    value = parsed[field_name]
+    return (value.strip() or None if isinstance(value, str) else None), None
 
 
 def _xml_field_value(text: str, start: int, name: str) -> tuple[str, int]:
@@ -97,19 +109,33 @@ def _xml_or_json_output_field_text(raw: str, field_name: str) -> str | None:
 
     Only a field of the answer itself counts. The same tag or key inside
     another field, such as the code of a step, is the model's data, and so is
-    a tag in the middle of a sentence.
+    a tag in the middle of a sentence. Simple braces and JSON objects before
+    the answer are passed over. Any other brace ends the reading, because it
+    could open a broken JSON answer.
     """
 
     # Everything before `pos` is read: fields that are not the one asked for,
     # and angle brackets that open no field.
     pos = 0
     brace = raw.find("{")
+    angle = raw.find("<")
     while True:
-        angle = raw.find("<", pos)
+        if 0 <= angle < pos:
+            angle = raw.find("<", pos)
         if 0 <= brace < pos:
             brace = raw.find("{", pos)
         if brace >= 0 and (angle < 0 or brace < angle):
-            return _json_field_text(raw, brace, field_name)
+            prose = _PROSE_BRACES_RE.match(raw, brace)
+            if prose is not None:
+                end = prose.end()
+            else:
+                value, end = _json_field_text(raw, brace, field_name)
+                if end is None:
+                    return value
+            # Keep the closing brace, so that a tag after it on the same line
+            # does not look like one that opens the line.
+            pos = end - 1
+            continue
         if angle < 0:
             return None
         opening = _XML_OPENING_TAG_RE.match(raw, angle)
