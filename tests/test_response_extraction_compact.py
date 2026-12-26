@@ -352,11 +352,44 @@ def test_extract_reasoning_none_for_none_response() -> None:
                 "python-dict": "Starting from {'a': 1}:",
                 "json-object": 'Starting from {"a": {"b": "<reasoning>"}}:',
                 "empty-braces": "Starting from {}:",
+                "nested-dict": "Starting from {'a': {'b': 1}}:",
+                "python-values": 'Starting from {"a": None}:',
+                "set": 'Checking {"x", "y"} first:',
+                "latex": r"We compute $\frac{x^{2}}{2}$ first:",
+                "dict-over-lines": "Starting from {\n  'a': 1\n}:",
+                "object-with-the-key": 'With {"reasoning": {"effort": "low"}} set:',
+                "text-in-dict": "Starting from {'name': 'Bob', 'note': 'a } b'}:",
+                "nested-key": """With {'n': 1, 'x': {"reasoning": "no"}} set:""",
+                "nested-key-in-json": 'With {"x": {"reasoning": "no"}} set:',
+                "tag-in-a-sentence": "The type is List<T>\nhere:",
+                "code-in-a-sentence": "Try this: <code>\nd = {}\n"
+                '{"reasoning": "no"}\n<reasoning>\nno\n</reasoning>\n</code>',
             }.items()
         ),
         pytest.param(
             'Checking {x} first:\n{"reasoning": "Add them.", "code": "print(4)"}',
             id="json-after-braces",
+        ),
+        pytest.param(
+            "Here it is: <reasoning>\nAdd them.\n</reasoning>\n"
+            "<code>\nprint(4)\n</code>",
+            id="xml-in-a-sentence",
+        ),
+        pytest.param(
+            "Checking {x} first:\n<reasoning>Add them.</reasoning>",
+            id="xml-one-line-after-braces",
+        ),
+        pytest.param(
+            "Try this: <code>\nprint(4)\n</code><reasoning>Add them.</reasoning>",
+            id="xml-one-line-after-code-in-a-sentence",
+        ),
+        pytest.param(
+            'Here it is: {"reasoning": "Add them.", "code": "print(4)"}',
+            id="json-in-a-sentence",
+        ),
+        pytest.param(
+            'Here it is: {"reasoning": "Add them.", "code": "print(',
+            id="json-in-a-sentence-cut-off",
         ),
     ],
 )
@@ -407,11 +440,42 @@ def test_extract_reasoning_keeps_closing_tag_the_field_mentions() -> None:
                 ("after-braces-in-code", '{"code": "d = {}', '"}'),
                 ("unquoted-key", "{code: \"print('}')", '"}'),
                 ("single-quotes", "{'code': 'note = 1", "'}"),
+                ("single-quotes-brace", "{'code': 'print(\\'}\\')", "'}"),
+                ("uneven-braces", "{{code: 1}", "}"),
+                ("unescaped-quote", '{"code": "s = "}"', '"}'),
+                ("after-complete-object", '{"code": "print(4)"}\n\nNote:', ""),
+                ("in-a-sentence", 'Here it is: {"code": "note = 1', '"}'),
+                (
+                    "in-a-sentence-single-quotes",
+                    "Here it is: {'code': 'print(\\'}\\')",
+                    "'}",
+                ),
+                ("in-a-sentence-number-first", 'So: {"n": 1, "code": "a = 1', '"}'),
+                ("in-a-sentence-python", "So: {'ok': False, 'code': 'a = {}", "'}"),
+                ("in-a-sentence-list", 'So: [{"n": 1, "code": "a = 1', '"}]'),
+                ("in-a-sentence-spaced-key", 'So: {"the code": "a = 1', '"}'),
+                ("in-a-sentence-uneven", "So: {{code: 1}", "}"),
+                ("in-a-sentence-lone-brace", "So: { code", ""),
+                ("on-the-fence-line", '```json {"n": 1, "code": "a = 1', '"}\n```'),
+                ("in-a-sentence-unquoted-key", "Here it is: {code: \"print('}')", '"}'),
             )
         ),
         pytest.param(
-            'Given {"a": 1} <reasoning>think step by step</reasoning> is a tag.',
-            id="plain-text-after-json",
+            '{"code": "print(4)"}\n{"reasoning": "think step by step"}',
+            id="json-second-object",
+        ),
+        *(
+            pytest.param(
+                f"{start} <reasoning>think step by step</reasoning> is a tag.",
+                id=f"plain-text-after-{name}",
+            )
+            for name, start in {
+                "json": 'Given {"a": 1}',
+                "braces": "Given {x}",
+                "angle-bracket": "Since a <",
+                "angle-bracket-alone": "<",
+                "json-and-angle-bracket": 'Given {"a": 1} <',
+            }.items()
         ),
         pytest.param(
             "[[ ## code ## ]]\nprint('[[ ## reasoning ## ]] think step by step')\n\n"
@@ -421,6 +485,10 @@ def test_extract_reasoning_keeps_closing_tag_the_field_mentions() -> None:
         pytest.param(
             "The <reasoning>think step by step</reasoning> tag is for notes.",
             id="plain-text",
+        ),
+        pytest.param(
+            "The tag is <reasoning>think step by step</reasoning>",
+            id="plain-text-ending-in-a-tag",
         ),
     ],
 )
@@ -448,19 +516,50 @@ def test_extract_reasoning_takes_any_field_text(text: str) -> None:
 )
 def test_extract_reasoning_survives_deeply_nested_json(text: str) -> None:
     """Python's JSON parser gives up on such an answer with a RecursionError."""
-    response = _response(text)
+    assert extract_reasoning(_response(text)) is None
+    assert extract_reasoning(_response(f"Given {text}")) is None
 
-    assert extract_reasoning(response) is None
+
+@pytest.mark.parametrize("value", ["[" * 100_000, "1" * 5_000])
+def test_extract_reasoning_reads_field_before_a_value_python_refuses(
+    value: str,
+) -> None:
+    """Nesting this deep is a RecursionError, a number this long a plain
+    ValueError."""
+    response = _response(f'{{"reasoning": "Add them.", "code": {value}}}')
+
+    assert extract_reasoning(response) == "Add them."
 
 
 @pytest.mark.parametrize(
-    "prose", ["{" * 200_000, "{x} " * 50_000, '{"a": 1} ' * 50_000]
+    ("prose", "expected"),
+    [
+        pytest.param("{x} " * 50_000, "Add them.", id="names"),
+        pytest.param('{"a": 1} ' * 50_000, "Add them.", id="objects"),
+        pytest.param("{'a': None} " * 50_000, "Add them.", id="dicts"),
+        pytest.param('{"a": None} ' * 50_000, "Add them.", id="broken-objects"),
+        pytest.param("{" * 50_000 + "}" * 50_000, "Add them.", id="nested"),
+        pytest.param("< " * 100_000, "Add them.", id="angle-brackets"),
+        pytest.param("a <b>\n" * 50_000, "Add them.", id="tags"),
+        # Left open, a brace could hold a broken JSON answer.
+        pytest.param("{" * 200_000, None, id="open-braces"),
+        pytest.param('{"reasoning": ' * 20_000, None, id="open-objects"),
+        pytest.param(('{"a": ' * 500 + "\n y ") * 200, None, id="open-on-many-lines"),
+    ],
 )
-def test_extract_reasoning_reads_long_runs_of_braces_quickly(prose: str) -> None:
+def test_extract_reasoning_reads_long_runs_of_brackets_quickly(
+    prose: str, expected: str | None
+) -> None:
+    content = f"Given {prose}\n<reasoning>\nAdd them.\n</reasoning>"
+    response = _response(content)
+
     started = time.perf_counter()
-    extract_reasoning(_response(f"{prose}\n<reasoning>\nAdd them.\n</reasoning>"))
-    # Reading the run again from every brace would take much longer.
-    assert time.perf_counter() - started < 5
+    reasoning = extract_reasoning(response)
+    elapsed = time.perf_counter() - started
+
+    assert reasoning == expected
+    # Reading the run again from every bracket would take much longer.
+    assert elapsed < 2
 
 
 def test_extract_reasoning_prefers_output_field_over_provider_channel() -> None:

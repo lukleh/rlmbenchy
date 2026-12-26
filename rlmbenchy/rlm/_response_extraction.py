@@ -51,25 +51,39 @@ _XML_OPENING_TAG_RE = re.compile(r"<([A-Za-z_][A-Za-z0-9_]*)\s*>")
 # What follows the closing tag of a field: another field, a closing code fence,
 # or the end of the answer.
 _XML_FIELD_END_RE = re.compile(r"\s*(?:<[A-Za-z_]|```|\Z)")
-# Braces in prose, such as {x}, {{x}} or {'a': 1}, closed on their own line. With a
-# double quote inside they could be the start of a broken JSON answer, whose code
-# holds the closing brace.
-_PROSE_BRACES_RE = re.compile(r"\{++[^{}\"\n]*+\}++")
+_LINE_END_RE = re.compile(r"[ \t\r]*\n")
+_BRACKET_RE = re.compile(r"[{<]")
+# A brace, a string that ends on its line, or a quote that opens no such string.
+_BRACE_OR_STRING_RE = re.compile(
+    r"""[{}]|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|["']"""
+)
 
 
-def _json_field_text(
-    text: str, start: int, field_name: str
-) -> tuple[str | None, int | None]:
-    """A string field of the JSON object that begins at ``start``, and the
-    position after the object.
+def _closing_brace_end(text: str, start: int) -> int | None:
+    """The position after the brace that closes the one at ``start``.
 
-    The position is None where reading has to stop: the field was found, or
-    the object is broken and its end unknown.
+    None if it is not closed or holds a string that does not end on its line.
+    A broken JSON answer looks like that when its code has raw line breaks.
     """
 
-    end = None
+    depth = 0
+    for token in _BRACE_OR_STRING_RE.finditer(text, start):
+        if token.group() == "{":
+            depth += 1
+        elif token.group() == "}":
+            depth -= 1
+            if depth == 0:
+                return token.end()
+        elif len(token.group()) == 1:
+            return None
+    return None
+
+
+def _json_field_text(text: str, start: int, field_name: str) -> str | None:
+    """A string field of the JSON object that begins at ``start``."""
+
     try:
-        parsed, end = json.JSONDecoder().raw_decode(text, start)
+        parsed, _ = json.JSONDecoder().raw_decode(text, start)
     except (ValueError, RecursionError):
         # DSPy's JSON adapter repairs an answer that was cut off or is not
         # quite JSON. Its leading field is still readable in that case.
@@ -77,15 +91,15 @@ def _json_field_text(
             rf'\{{\s*"{re.escape(field_name)}"\s*:\s*("(?:[^"\\]|\\.)*")', re.DOTALL
         ).match(text, start)
         if leading is None:
-            return None, None
+            return None
         try:
             parsed = {field_name: json.loads(leading.group(1), strict=False)}
         except ValueError:
-            return None, None
-    if field_name not in parsed:
-        return None, end
-    value = parsed[field_name]
-    return (value.strip() or None if isinstance(value, str) else None), None
+            return None
+    value = parsed.get(field_name) if isinstance(parsed, dict) else None
+    if isinstance(value, str):
+        return value.strip() or None
+    return None
 
 
 def _xml_field_value(text: str, start: int, name: str) -> tuple[str, int]:
@@ -109,44 +123,53 @@ def _xml_or_json_output_field_text(raw: str, field_name: str) -> str | None:
 
     Only a field of the answer itself counts. The same tag or key inside
     another field, such as the code of a step, is the model's data, and so is
-    a tag in the middle of a sentence. Simple braces and JSON objects before
-    the answer are passed over. Any other brace ends the reading, because it
-    could open a broken JSON answer.
+    a tag in the middle of a sentence. A brace that opens a line is the JSON
+    answer, and nothing after it is read. Braces in a sentence are passed over
+    if they are closed and do not hold the field. Unclosed ones could be a
+    broken JSON answer and end the reading too.
     """
 
-    # Everything before `pos` is read: fields that are not the one asked for,
-    # and angle brackets that open no field.
+    # Everything before `pos` is read. `in_line` tells whether that left
+    # something other than a finished field on the line `pos` is on.
     pos = 0
-    brace = raw.find("{")
-    angle = raw.find("<")
-    while True:
-        if 0 <= angle < pos:
-            angle = raw.find("<", pos)
-        if 0 <= brace < pos:
-            brace = raw.find("{", pos)
-        if brace >= 0 and (angle < 0 or brace < angle):
-            prose = _PROSE_BRACES_RE.match(raw, brace)
-            if prose is not None:
-                end = prose.end()
-            else:
-                value, end = _json_field_text(raw, brace, field_name)
-                if end is None:
-                    return value
-            # Keep the closing brace, so that a tag after it on the same line
-            # does not look like one that opens the line.
-            pos = end - 1
+    in_line = False
+    unclosed_tags = set()
+    while bracket := _BRACKET_RE.search(raw, pos):
+        start = bracket.start()
+        line_break = raw.rfind("\n", pos, start)
+        if line_break >= 0:
+            pos = line_break
+            in_line = False
+        in_line = in_line or bool(raw[pos:start].strip())
+        if raw[start] == "{":
+            end = _closing_brace_end(raw, start) if in_line else None
+            if end is None:
+                return _json_field_text(raw, start, field_name)
+            value = _json_field_text(raw[start:end], 0, field_name)
+            if value is not None:
+                return value
+            pos = end
             continue
-        if angle < 0:
-            return None
-        opening = _XML_OPENING_TAG_RE.match(raw, angle)
-        line_start = max(raw.rfind("\n", pos, angle) + 1, pos)
-        if opening is None or raw[line_start:angle].strip():
-            pos = angle + 1
+        pos = start + 1
+        opening = _XML_OPENING_TAG_RE.match(raw, start)
+        if opening is None:
+            in_line = True
             continue
-        value, end = _xml_field_value(raw, opening.end(), opening.group(1))
-        if opening.group(1) == field_name:
+        name = opening.group(1)
+        if in_line and (
+            name in unclosed_tags or not _LINE_END_RE.match(raw, opening.end())
+        ):
+            continue
+        value, end = _xml_field_value(raw, opening.end(), name)
+        if in_line and opening.end() + len(value) == end:
+            # Text after a sentence is a field only if it has a closing tag.
+            unclosed_tags.add(name)
+            continue
+        if name == field_name:
             return value.strip() or None
         pos = end
+        in_line = False
+    return None
 
 
 def extract_dspy_output_field_text(text: Any, field_name: str) -> str | None:
