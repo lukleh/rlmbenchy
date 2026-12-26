@@ -75,10 +75,10 @@ punctuation, backticks, apostrophes, the dots of initials, thousands separators
 and a leading article. A lead-in at the start of a line, such as `Exact Answer: ...` or
 `The answer is ...`, is skipped. If there are several, the last label with a
 colon counts, or else the last `The answer is`. Signs, units and decimals count,
-and extra words or a second candidate on the next line make the answer wrong. A
-correct
-answer in other words is therefore still scored as wrong; the upstream
-evaluation uses a model as judge.
+and extra words make the answer wrong. So does a second candidate in the next
+line, if that line starts with `or` or is another bullet. A correct answer in other
+words is therefore still scored as wrong; the upstream evaluation uses a model as
+judge.
 
 ## Notes
 

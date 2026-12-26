@@ -85,11 +85,17 @@ _FREE_TEXT_LEAD_IN = re.compile(
 _MINUS_SIGN = re.compile(
     r"(?<!\w)-(?=(?:[^\W\d_]{0,3}[$\u00a2-\u00a5\u20a0-\u20cf])?\.?\d)"
 )
-_INNER_APOSTROPHE = re.compile(r"(?<=[^\W\d_])['\u2018\u2019](?=[^\W\d_])")
+_INNER_APOSTROPHE = re.compile(r"(?<=[^\W_])['\u2018\u2019](?=[^\W\d_])")
 _BLANK_BEFORE_PERCENT = re.compile(r"(?<=\d)[^\S\n]+(?=%)")
 _SPACED_RANGE_DASH = re.compile(r"(?<=\d)[^\S\n]+-[^\S\n]+(?=\d)")
 _LIST_ITEM = re.compile(r"\s*(?:[-*\u2022]|\d+[.)])\s")
-_LABELLED_LINE = re.compile(r"\W*[^\W\d_]+(?: [^\W\d_]+)?[\s*]*:")
+# A bullet that comments on the answer instead of naming another one.
+_NOTE_LINE = re.compile(
+    r"\W*(?:[^\W\d_]+(?: [^\W\d_]+)?[\s*]*:"
+    r"|(?:confidence|found|sources?|see|because|based|support(?:ed|ing)?|evidence"
+    r"|explanation|reason(?:ing)?|(?:it|this) (?:is|was))\b)",
+    re.IGNORECASE,
+)
 _INITIAL_DOT = re.compile(r"\b([^\W\d_])\.\s?(?=[^\W\d_]\b)")
 
 
@@ -134,7 +140,7 @@ def _offers_another_answer(stated: str, following: str, *, bulleted: bool) -> bo
     return bool(
         (bulleted or _LIST_ITEM.match(stated))
         and _LIST_ITEM.match(following)
-        and not _LABELLED_LINE.match(following)
+        and not _NOTE_LINE.match(following)
     )
 
 
@@ -163,7 +169,7 @@ def _free_text_matches(answer_text: str, target_text: str) -> bool:
     return _normalize_free_text(stated) == target
 
 
-_OOLONG_PREFIXES = {"label": "label", "user": r"user(?:\s+id)?", "date": "date"}
+_OOLONG_PREFIXES = {"label": "label", "user": "user", "date": "date"}
 _OOLONG_MARKUP = re.compile(r"[*`\"'\[\]\u2018\u2019\u201c\u201d]")
 _OOLONG_RELATION = re.compile(
     r"\b(?:(more|less) common(?: than)?|(?:the )?(same) frequency(?: as)?)(?!\w)"
@@ -190,7 +196,11 @@ def _stated_oolong_answer(answer_text: str, answer_type: str) -> str:
     """Return what follows the last ``Label:``/``Answer:`` style prefix."""
     prefix = _OOLONG_PREFIXES.get(answer_type, "answer")
     text = _OOLONG_MARKUP.sub("", answer_text)
-    stated = re.split(rf"\b(?:answer|{prefix})\s*:", text, flags=re.IGNORECASE)
+    pattern = rf"\b(?:answer|{prefix})\s*:"
+    if answer_type == "user":
+        # Inside a line, "user ID:" can belong to a remark about another user.
+        pattern += r"|^[\s>-]*user\s+id\s*:"
+    stated = re.split(pattern, text, flags=re.IGNORECASE | re.MULTILINE)
     if len(stated) > 1:
         text = stated[-1].strip().split("\n", 1)[0]
     return _clean_oolong_text(text)
@@ -223,7 +233,7 @@ def _oolong_value(text: str, expected: dict[str, Any]) -> str | None:
         )
     if answer_type in ("numeric", "user"):
         if answer_type == "user":
-            text = re.sub(r"^user\s+(?:id\s+)?", "", text)
+            text = re.sub(r"^user\s+(?:id\s*:?\s*)?", "", text)
         if re.fullmatch(r"-?\d+(?:\.0+)?|-?\d{1,3}(?:,\d{3})+(?:\.0+)?", text):
             return str(int(text.split(".")[0].replace(",", "")))
         return None
