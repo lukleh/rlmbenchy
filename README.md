@@ -1,10 +1,36 @@
 # rlmbenchy
 
-A clean-room Recursive Language Model (RLM) implementation for experimentation. An RLM is an LLM that writes and executes code in a persistent REPL to answer questions, iterating until it calls `SUBMIT(...)` or reaches the iteration limit. Built on DSPy.
+A clean-room implementation of the Recursive Language Model (RLM) from the
+[paper by that name](https://arxiv.org/abs/2512.24601v2), with a workbench to run
+it on benchmarks and look at what it did. Built on DSPy.
 
-The [documentation](https://github.com/lukleh/rlmbenchy/tree/main/docs) covers
-intent, rules for changes, and differences from the paper. This is experimental
-research software.
+An RLM is an LLM that answers a question by writing and running Python in a
+persistent REPL. The input stays in REPL variables instead of the prompt, so it
+can be much longer than what the model could read at once. The model looks at
+parts of it with code, can ask an LLM about a part with `llm_query(...)`, and
+repeats until it calls `SUBMIT(...)` or reaches the iteration limit.
+
+Use it to:
+
+- try the RLM approach on your own long inputs, from the command line or as a
+  Python library;
+- compare models, or a strong main model with a cheaper one for `llm_query`, on
+  the same tasks;
+- follow a run step by step: prompts, code, output and answers.
+
+This is experimental research software.
+
+## What Is Inside
+
+- **RLM runtime**: runs the generated code in Docker or in a local process.
+- **Workloads**: long-context and reasoning benchmarks (OOLONG, BrowseComp-Plus,
+  LongBench-v2 code questions, LongCoT), a needle-in-a-haystack generator,
+  subtitle translation, questions over your own transcripts, and small checks.
+  LongCoT runs are not scored; most others are.
+- **LM profiles**: ready settings for models on OpenRouter, NVIDIA, a local
+  llama.cpp server, and a ChatGPT subscription (experimental).
+- **Logs and viewers**: every run is a JSONL file that you can open in a web or a
+  terminal viewer.
 
 ## Prerequisites
 
@@ -31,23 +57,36 @@ uv tool install ./dist/rlmbenchy-*.whl
 rlmbenchy workloads list
 ```
 
-## Main Commands
+## First Run
 
-```bash
-uv run rlmbenchy workloads list
-uv run rlmbenchy workloads tasks tasks_v0 --limit 3
-uv run rlmbenchy run --config config/run_profiles/smoke-3-tasks-v0-oss.toml
-uv run rlmbenchy logs latest
-uv run python -m rlmbenchy.visualizers.web
-uv run python -m rlmbenchy.visualizers.tui
-```
-
-This example calls OpenRouter and needs `OPENROUTER_API_KEY`, in the environment,
-in `.env`, or in `secrets.toml`:
+The example calls OpenRouter, which costs a little money, and runs the generated
+code in Docker. Set `OPENROUTER_API_KEY` in the environment or in `.env`, or put
+the key in `secrets.toml`:
 
 ```toml
 [providers.openrouter]
 api_key = "..."
+```
+
+Then run one small task and open its log in the browser:
+
+```bash
+uv run rlmbenchy run --config config/run_profiles/smoke-3-tasks-v0-oss.toml
+uv run python -m rlmbenchy.visualizers.web
+```
+
+The run ends with a count of correct answers. The other files in
+[`config/run_profiles/`](https://github.com/lukleh/rlmbenchy/tree/main/config/run_profiles)
+run the other workloads; copy one to make your own.
+
+More commands:
+
+```bash
+uv run rlmbenchy workloads list                      # all workloads
+uv run rlmbenchy workloads tasks tasks_v0 --limit 3  # tasks of one workload
+uv run rlmbenchy logs latest                         # path of the newest log
+uv run rlmbenchy logs stats                          # totals over the runs
+uv run python -m rlmbenchy.visualizers.tui           # terminal viewer
 ```
 
 `uv run rlmbenchy paths` shows where `secrets.toml`, your own LM profiles, logs
@@ -133,6 +172,17 @@ notice.
 
 See the [LM profile README](https://github.com/lukleh/rlmbenchy/blob/main/rlmbenchy/resources/lm_profiles/README.md)
 for the details.
+
+## Read More
+
+- [Differences from the paper](https://github.com/lukleh/rlmbenchy/blob/main/docs/RLM.md), and why
+- [Intent and rules for changes](https://github.com/lukleh/rlmbenchy/blob/main/docs/SPEC.md)
+- [Why DSPy](https://github.com/lukleh/rlmbenchy/blob/main/docs/adr/dspy.md), and how to upgrade it
+- [LM profiles](https://github.com/lukleh/rlmbenchy/blob/main/rlmbenchy/resources/lm_profiles/README.md): how the providers
+  behave
+- [Workloads](https://github.com/lukleh/rlmbenchy/tree/main/rlmbenchy/datahub/workloads):
+  source, licence and setup of each
+- [All documentation](https://github.com/lukleh/rlmbenchy/tree/main/docs)
 
 ## Project Policies
 
