@@ -13,6 +13,7 @@ from rlmbenchy.datahub.workloads.browsecomp_plus.source import (
     DEFAULT_DATASET_ID,
     DEFAULT_SPLIT,
     collect_docs,
+    decrypt_row,
     extract_expected_answer,
     extract_query_id,
     task_id_for_query_id,
@@ -85,7 +86,6 @@ def load_workload(
         if target_count is not None and len(tasks) >= target_count:
             break
 
-        query = str(row.get("query") or "").strip()
         query_id = extract_query_id(row, index=row_index)
         run_task_id = task_id_for_query_id(
             query_id,
@@ -97,6 +97,7 @@ def load_workload(
         if task_id_filter and run_task_id != task_id_filter:
             continue
 
+        row = decrypt_row(row)
         docs = collect_docs(row, max_docs=max_docs_per_task)
 
         docs_by_query_id[run_task_id] = docs
@@ -104,7 +105,7 @@ def load_workload(
             WorkloadTask(
                 id=run_task_id,
                 inputs={
-                    "question": query,
+                    "question": str(row.get("query") or "").strip(),
                     "query_id": run_task_id,
                     "docs_total": len(docs),
                 },

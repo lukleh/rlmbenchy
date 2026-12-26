@@ -18,6 +18,7 @@ from rlmbenchy.datahub.workloads.check_adapter_matrix.source import (
     load_check_adapter_matrix_tasks,
 )
 from rlmbenchy.datahub.workloads.tasks_v0.source import load_tasks_v0_tasks
+from tests.browsecomp_encoding import encode_row
 
 
 def test_tasks_v0_workload_loads_from_path_option(tmp_path) -> None:
@@ -228,7 +229,7 @@ def test_browsecomp_workload_builds_tasks_and_access_tool(monkeypatch) -> None:
         assert config == "default"
         assert split == "test"
         assert streaming is False
-        return _FakeDataset(rows)
+        return _FakeDataset([encode_row(row) for row in rows])
 
     monkeypatch.setattr("datasets.load_dataset", _fake_load_dataset)
 
@@ -245,7 +246,7 @@ def test_browsecomp_workload_builds_tasks_and_access_tool(monkeypatch) -> None:
     expected_task_id = "browsecomp_plus_default_test_row_00000_q1"
     assert task.id == expected_task_id
     assert task.inputs["question"] == "What is the capital?"
-    assert task.answer == "Prague"
+    assert task.answer == {"kind": "normalized", "value": "Prague"}
     assert task.inputs["query_id"] == expected_task_id
     assert task.inputs["docs_total"] == 2
     assert task.metadata["source_query_id"] == "q1"
@@ -286,7 +287,7 @@ def test_browsecomp_workload_honors_task_limit_for_fetch(monkeypatch) -> None:
 
     def _fake_load_dataset(dataset_id, config, *, split, token=None, streaming=False):
         assert streaming is False
-        return _FakeDataset(rows)
+        return _FakeDataset([encode_row(row) for row in rows])
 
     monkeypatch.setattr("datasets.load_dataset", _fake_load_dataset)
 
@@ -307,14 +308,16 @@ def test_browsecomp_workload_passes_explicit_token_to_hf_loader(monkeypatch) -> 
 
     class _FakeDataset:
         def __iter__(self):
-            yield {
-                "query_id": "q1",
-                "query": "Q1",
-                "answer": "A1",
-                "gold_docs": ["D1"],
-                "evidence_docs": [],
-                "negative_docs": [],
-            }
+            yield encode_row(
+                {
+                    "query_id": "q1",
+                    "query": "Q1",
+                    "answer": "A1",
+                    "gold_docs": ["D1"],
+                    "evidence_docs": [],
+                    "negative_docs": [],
+                }
+            )
 
     def _fake_load_dataset(dataset_id, config, *, split, token=None, streaming=False):
         captured["dataset_id"] = dataset_id
@@ -360,7 +363,7 @@ def test_browsecomp_workload_keeps_all_docs_by_default(monkeypatch) -> None:
 
     class _FakeDataset:
         def __iter__(self):
-            return iter(rows)
+            return iter([encode_row(row) for row in rows])
 
     def _fake_load_dataset(dataset_id, config, *, split, token=None, streaming=False):
         assert dataset_id == "Tevatron/browsecomp-plus"
@@ -423,7 +426,7 @@ def test_browsecomp_workload_stops_after_matching_runtime_task_id(monkeypatch) -
         def __iter__(self):
             for row in rows:
                 seen_query_ids.append(str(row["query_id"]))
-                yield row
+                yield encode_row(row)
 
     def _fake_load_dataset(dataset_id, config, *, split, token=None, streaming=False):
         assert dataset_id == "Tevatron/browsecomp-plus"
@@ -471,7 +474,7 @@ def test_browsecomp_workload_canonicalizes_duplicate_source_query_ids(
 
     class _FakeDataset:
         def __iter__(self):
-            return iter(rows)
+            return iter([encode_row(row) for row in rows])
 
     def _fake_load_dataset(dataset_id, config, *, split, token=None, streaming=False):
         assert streaming is False

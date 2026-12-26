@@ -11,6 +11,8 @@ It reads:
 - `~/.local/state/lukleh/rlmbenchy/logs/rlm/*.jsonl`
 
 By default the visualizers reconstruct runs from the JSONL telemetry log only.
+The web viewer also shows `batch_<batch_id>.json`, the accuracy summary that
+`rlmbenchy run` writes to the same directory, when it exists.
 
 ## Web
 

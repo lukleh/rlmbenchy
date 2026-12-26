@@ -28,7 +28,7 @@ A clean-room implementation of a Recursive Language Model (RLM): an LLM that ans
 - **Workbench** — runs benchmarks and workloads on top of the library; the library never imports it.
 - **Workload** — defines tasks, REPL tools, DSPy signature, and metadata; consumed by the Workbench.
 - **LM profile** — reusable TOML-defined LM connection + request parameters.
-- **Viewer** — consumes the JSONL telemetry log (TUI, web); reconstructs run state from the log alone.
+- **Viewer** — consumes the JSONL telemetry log (TUI, web); reconstructs run state from the log alone. The web viewer also shows the batch summary file, which only repeats results from the logs.
 
 ## Soundness check
 

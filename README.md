@@ -48,6 +48,12 @@ uv run python -m rlmbenchy.visualizers.web --help
 uv run python -m rlmbenchy.visualizers.tui --help
 ```
 
+After a run, `rlmbenchy run` prints how many tasks were correct and writes the
+same summary to `batch_<batch_id>.json` in the log directory. Tasks without a
+gold answer, and tasks that never completed, are counted apart from the
+accuracy; a failed task with a gold answer counts as wrong. See
+[docs/LOGS.md](https://github.com/lukleh/rlmbenchy/blob/main/docs/LOGS.md#batch-summary).
+
 ## Library Use
 
 The supported library surface is `rlmbenchy.rlm`. It is importable from both a

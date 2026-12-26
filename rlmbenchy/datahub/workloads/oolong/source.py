@@ -1,5 +1,7 @@
 """OOLONG source helpers shared by the workload and local entrypoints."""
 
+import ast
+import re
 from collections.abc import Iterator
 from typing import Any
 
@@ -17,12 +19,56 @@ DEFAULT_EXAMPLE_CONFIG = "default"
 DEFAULT_SPLIT = "test"
 
 
+_DATE_GOLD = re.compile(r"\[datetime\.date\((\d+), (\d+), (\d+)\)\]")
+_COMPARISON_FORM = re.compile(r"'Answer: (.+?) is \[X\] (.+?)', where")
+
+
 def extract_question(row: dict[str, Any]) -> str:
     return str(row.get("question") or "").strip()
 
 
 def extract_answer(row: dict[str, Any]) -> str:
     return str(row.get("answer") or "").strip()
+
+
+def parse_gold_values(answer: str) -> list[str] | None:
+    """Unwrap a gold answer such as ``['incorrect']``, ``[41]`` or a date.
+
+    Returns None for a gold answer that is not a list literal.
+    """
+    if not answer.startswith("["):
+        return None
+    date = _DATE_GOLD.fullmatch(answer)
+    if date is not None:
+        year, month, day = (int(part) for part in date.groups())
+        return [f"{year:04d}-{month:02d}-{day:02d}"]
+    try:
+        values = ast.literal_eval(answer)
+    except (ValueError, SyntaxError) as exc:
+        raise ValueError(f"Unreadable OOLONG gold answer: {answer!r}") from exc
+    if not isinstance(values, list) or not values:
+        raise ValueError(f"Unreadable OOLONG gold answer: {answer!r}")
+    return [str(value) for value in values]
+
+
+def expected_for_row(row: dict[str, Any], score_kind: str) -> dict[str, Any]:
+    answer = extract_answer(row)
+    values = parse_gold_values(answer)
+    if values is None:
+        return coerce_expected(answer, score_kind)
+    answer_type = str(row.get("answer_type") or "").rpartition(".")[2].lower()
+    expected: dict[str, Any] = {
+        "kind": "oolong",
+        "answer_type": answer_type or "label",
+        "values": values,
+    }
+    if answer_type == "comparison":
+        # The answer names both sides, and "B is less common than A" is the
+        # same finding as "A is more common than B".
+        form = _COMPARISON_FORM.search(extract_question(row))
+        if form is not None:
+            expected["subject"], expected["reference"] = form.groups()
+    return expected
 
 
 def extract_context(row: dict[str, Any]) -> str:
@@ -57,7 +103,7 @@ def oolong_row_to_task(
         "category": "oolong",
         "query": question,
         "context": context,
-        "expected": coerce_expected(answer, score_kind),
+        "expected": expected_for_row(row, score_kind),
         "dataset_meta": {
             "source": "oolong",
             "config": config,
@@ -133,11 +179,13 @@ __all__ = [
     "DEFAULT_EXAMPLE_CONFIG",
     "DEFAULT_SPLIT",
     "DEFAULT_WORKLOAD_CONFIG",
+    "expected_for_row",
     "extract_answer",
     "extract_context",
     "extract_question",
     "iter_oolong_tasks",
     "load_oolong_tasks",
     "oolong_row_to_task",
+    "parse_gold_values",
     "task_id_for_row",
 ]

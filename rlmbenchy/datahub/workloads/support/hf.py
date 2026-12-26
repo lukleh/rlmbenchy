@@ -111,8 +111,8 @@ def datasets_server_rows(
 
 def coerce_expected(answer: str, score_kind: str) -> dict[str, Any]:
     kind = str(score_kind).strip().lower()
-    if kind == "contains":
-        return {"kind": "contains", "value": answer}
+    if kind in ("contains", "normalized"):
+        return {"kind": kind, "value": answer}
     return {"kind": "exact", "value": answer}
 
 

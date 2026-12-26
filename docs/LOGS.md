@@ -28,6 +28,26 @@ legacy audit envelope.
 Batch execution is many independent run files plus an optional batch summary. No
 merged logs.
 
+### Batch Summary
+
+`rlmbenchy run` writes `batch_<batch_id>.json` next to the run files, prints it,
+and the web viewer shows it for every run file of that batch. It is also written
+when a task aborts the batch. It only repeats what the run files hold
+(`rlmbenchy.task.correctness` and `batch_id`) and is not an OTel record.
+
+- `batch_id`, `workload`
+- `summary`:
+  - `n_tasks`: tasks the batch was meant to run
+  - `not_completed_count`: tasks that never reached evaluation because the
+    batch stopped early
+  - `scored_count`, `correct_count`, `correctness_rate`: tasks with a gold
+    answer. A task that failed or gave no answer counts as wrong. The rate is
+    `null` when no task has a gold answer.
+  - `unscored_count`: completed tasks without a gold answer; not in the rate
+  - `finalized_count`, `finalization_rate`, `tasks_with_exec_error`, `elapsed_s`
+- `tasks`: `task_id`, `log_file`, `status`, `stop_reason`, `finalized` and
+  `correctness` (`true`, `false` or `null`) of each completed task
+
 ## Common Envelope
 
 Every record carries:
