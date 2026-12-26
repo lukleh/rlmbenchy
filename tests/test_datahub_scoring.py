@@ -76,6 +76,10 @@ _TIE = _oolong("label", "Sci/Tech", "World")
         ),
         ("Answer: 41\nI checked each answer: all match", _oolong("numeric", "41")),
         ("Answer: Label: spam", _oolong("label", "spam")),
+        ("**Answer:**\n\n41", _oolong("numeric", "41")),
+        ("I counted. User ID: 44106", _oolong("user", "44106")),
+        ("Final User ID: 44106", _oolong("user", "44106")),
+        ("\u2022 User ID: 44106", _oolong("user", "44106")),
         ("I counted, so my answer: 41", _oolong("numeric", "41")),
         # A later correction still counts.
         ("Answer: 40\n**Final Answer:** 41", _oolong("numeric", "41")),
@@ -155,6 +159,9 @@ def test_oolong_accepts_correct_answers(
         ("User: 5\nRunner-up user ID: 44106", _oolong("user", "44106")),
         ("User: 5\nThe runner-up user: 44106", _oolong("user", "44106")),
         ("Label: ham\nEach item has a label: spam", _oolong("label", "spam")),
+        # An empty prefix does not take its value from a later remark.
+        ("Label:\nEach item has a label: spam", _oolong("label", "spam")),
+        ("Label:\n\nEach item has a label: spam", _oolong("label", "spam")),
         ("Answer: 41\nFinal Answer: 42", _oolong("numeric", "41")),
         ("Date: 10/12/2023", _oolong("date", "2023-10-21")),
         ("Answer: October 2023", _oolong("month_year", "October 2022")),
