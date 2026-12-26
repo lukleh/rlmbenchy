@@ -65,7 +65,7 @@ def _opening_field_text(
     others = "|".join(
         re.escape(other) for other in output_fields if other != field_name
     )
-    next_field = rf"<(?:{others})\s*>|\[\[\s*##\s*\w+\s*##\s*\]\]"
+    next_field = rf"<(?:{others})(?=[\s>])|\[\[\s*##\s*\w+\s*##\s*\]\]"
     prefix = _ANSWER_PREFIX_RE.match(text)
     if prefix is None or re.search(next_field, prefix.group()):
         # A thought that was never closed, up to such a tag in the code.
@@ -75,13 +75,13 @@ def _opening_field_text(
     # with an answer that was cut off.
     opening = re.compile(
         rf"(?:<{name}\s*>|\[\[\s*##\s*{name}\s*##\s*\]\])"
-        rf"(.*?)(?:</{name}\s*>|{next_field}|(\Z))",
+        rf"(.*?)(?:(</{name}\s*>)|{next_field}|\Z)",
         re.DOTALL,
     ).match(text, start)
     if opening is not None:
         value = opening.group(1)
-        # Without an end of its own, a fence in it can be the code.
-        return value if opening.group(2) is None else value.split("```")[0]
+        # Without a closing tag, a fence in it can be the code.
+        return value if opening.group(2) else value.split("```")[0]
     string = re.compile(rf'\{{\s*"{name}"\s*:\s*("(?:[^"\\]|\\.)*)', re.DOTALL).match(
         text, start
     )

@@ -7,6 +7,7 @@ response, each of the public `extract_*` helpers produces a stable value.
 from __future__ import annotations
 
 import dataclasses
+import time
 from typing import Any
 
 import dspy
@@ -440,6 +441,8 @@ def test_extract_reasoning_is_the_field_the_adapter_reads(
                 "chat-marker": "\n[[ ## code ## ]]\nprint(4)",
                 "loose-chat-marker": "\n[[## code ##]]\nprint(4)",
                 "code-fence": "\n```python\nprint(4)\n```",
+                "code-fence-and-marker": "\n```\nprint(4)\n```\n[[ ## completed ## ]]",
+                "tag-with-attribute": '\n<code language="python">print(4)</code>',
                 "prose-on-the-line": "</reasoning> Now: <code>print(4)</code>",
             }.items()
         ),
@@ -593,6 +596,18 @@ def test_extract_reasoning_reads_dspy_reasoning_type() -> None:
     response = _response(_XML, thinking="hidden provider reasoning")
 
     assert extract_reasoning(response, build_adapter("xml"), _Typed) == "Add them."
+
+
+def test_extract_reasoning_reads_a_long_refused_answer_quickly() -> None:
+    response = _response("<reasoning>Add them." + "<code " * 80_000)
+
+    started = time.perf_counter()
+    reasoning = extract_reasoning(response, build_adapter("xml"), _Step)
+    elapsed = time.perf_counter() - started
+
+    assert reasoning == "Add them."
+    # Looking for the end of the answer from every tag takes far longer.
+    assert elapsed < 2
 
 
 def test_extract_reasoning_keeps_a_code_fence_inside_the_field() -> None:
