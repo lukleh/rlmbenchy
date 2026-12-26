@@ -1,7 +1,8 @@
 """The benchmark loaders and the scorer against the published datasets.
 
 Made-up rows only show that the code handles what its author expected. These
-tests read what the dataset publishers really store. They call no model.
+tests read what the dataset publishers really store, and take the right answers
+from there, not from what the loaders made of it. They call no model.
 
 The datasets are gigabytes in size, so the tests stream them and, where they go
 through every row, read only the columns they need.
@@ -9,9 +10,13 @@ through every row, read only the columns they need.
 
 from __future__ import annotations
 
+import ast
+import contextlib
 import re
+import traceback
+import zipfile
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -21,29 +26,64 @@ import pytest
 
 from rlmbenchy.datahub.registry import load_workload
 from rlmbenchy.datahub.scoring import score_answer
+from tests.browsecomp_encoding import decode
 
 pytestmark = pytest.mark.live_data
 
-StreamColumns = Callable[..., None]
+Rows = list[dict[str, Any]]
+
+
+def _stream(*args: Any, **kwargs: Any) -> Any:
+    """Load a dataset without downloading it, and without anyone's login."""
+    return _load_dataset(*args, **(kwargs | {"streaming": True, "token": False}))
+
+
+_load_dataset = datasets.load_dataset
 
 
 @pytest.fixture(autouse=True)
-def stream(monkeypatch: pytest.MonkeyPatch) -> StreamColumns:
-    """Make the loaders stream, without the login of whoever runs the tests."""
-    load_dataset = datasets.load_dataset
+def _loaders_stream(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(datasets, "load_dataset", _stream)
+    # Otherwise every load also reports to a download counter on another host.
+    monkeypatch.setattr(datasets.config, "HF_UPDATE_DOWNLOAD_COUNTS", False)
 
-    def _stream(*columns: str) -> None:
-        only = {"columns": list(columns)} if columns else {}
 
-        def _load(*args: Any, **kwargs: Any) -> Any:
-            return load_dataset(
-                *args, **(kwargs | {"streaming": True, "token": False} | only)
+@pytest.fixture
+def published_rows(monkeypatch: pytest.MonkeyPatch) -> Callable[..., Rows]:
+    """Read some columns of every row, and give the loaders the same rows."""
+
+    def _read(dataset_id: str, *columns: str) -> Rows:
+        rows = [
+            dict(row)
+            for row in _stream(
+                dataset_id, "default", split="test", columns=list(columns)
             )
+        ]
+
+        def _load(*args: Any, split: str, **_kwargs: Any) -> Rows:
+            assert (*args, split) == (dataset_id, "default", "test")
+            return rows
 
         monkeypatch.setattr(datasets, "load_dataset", _load)
+        return rows
 
-    _stream()
-    return _stream
+    return _read
+
+
+@contextlib.contextmanager
+def _no_dataset_text_in_errors() -> Iterator[None]:
+    """Report an error by its type and place only.
+
+    The logs of CI are public, and BrowseComp-Plus is encoded so that its text
+    never appears in plain text online. A traceback of pytest shows arguments.
+    """
+    try:
+        yield
+    except Exception as exc:  # any error at all could carry the text
+        place = traceback.extract_tb(exc.__traceback__)[-1]
+        message = f"{type(exc).__name__} in {place.filename}:{place.lineno}"
+        # Without `from None`, pytest would print the original error as well.
+        raise pytest.fail.Exception(message, pytrace=False) from None
 
 
 def _is_correct(answer: str, expected: dict[str, Any] | None) -> bool:
@@ -66,94 +106,101 @@ def _in_the_form_asked_for(question: str, value: str) -> str:
     return answer
 
 
-def _right_and_wrong(kind: str, value: str, question: str) -> tuple[str, str | None]:
-    """Write a gold value as the question asks for it, and one that is wrong.
+def _published_golds(answer: str) -> list[Any]:
+    """Read a published answer: "['ham']", "[7]" or "[datetime.date(2023, 1, 2)]"."""
+    date = re.fullmatch(r"\[datetime\.date(\(\d+, \d+, \d+\))\]", answer)
+    if date is not None:
+        return [datetime(*ast.literal_eval(date[1]))]  # noqa: DTZ001
+    return ast.literal_eval(answer)
 
-    There is no wrong label when the gold answer is a tie of all of them.
-    """
+
+def _right_and_wrong(kind: str, golds: list[Any], question: str) -> tuple[Any, str]:
+    """Write the gold answers as the question asks for them, and a wrong one."""
+    if kind == "LABEL":
+        labels = question.rpartition("one of the labels: ")[2].rstrip(".").split(", ")
+        assert set(golds) <= set(labels), question
+        # When every label is right, only something else is wrong.
+        others = [label for label in labels if label not in golds]
+        return golds, (others or ["no such label"])[0]
+    (gold,) = golds
     if kind == "COMPARISON":
-        swapped = {"more": "less", "less": "more", "same": "more"}
-        relation = re.search("more|less|same", value)
-        assert relation is not None, value
-        wrong = (
-            "more common than"
-            if relation[0] == "same"
-            else value.replace(relation[0], swapped[relation[0]])
-        )
-        return value, wrong
+        opposite = {"more": "less", "less": "more"}
+        relation = gold.split()[0]
+        if relation in opposite:
+            return golds, gold.replace(relation, opposite[relation])
+        assert "same frequency" in gold, gold
+        return golds, "more common than"
     if kind in ("NUMERIC", "USER"):
-        return value, str(int(value) + 1)
+        return [str(gold)], str(gold + 1)
     if kind == "DATE":
-        day = datetime.fromisoformat(value)
-        return f"{day:%m/%d/%Y}", f"{day + timedelta(days=1):%m/%d/%Y}"
-    if kind == "MONTH_YEAR":
-        month, year = value.split()
-        return value, f"{month} {int(year) + 1}"
-    assert kind == "LABEL", kind
-    labels = question.rpartition("one of the labels: ")[2].rstrip(".").split(", ")
-    assert value in labels, question
-    return value, next((label for label in labels if label != value), None)
+        return [f"{gold:%m/%d/%Y}"], f"{gold + timedelta(days=1):%m/%d/%Y}"
+    assert kind == "MONTH_YEAR", kind
+    month, year = gold.split()
+    return golds, f"{month} {int(year) + 1}"
 
 
-def test_every_oolong_gold_answer_can_be_scored(stream: StreamColumns) -> None:
+def test_every_oolong_gold_answer_can_be_scored(
+    published_rows: Callable[..., Rows],
+) -> None:
     """The dataset's own answers are right, and other answers are not."""
-    stream("id", "question", "answer", "answer_type")
+    rows = published_rows(
+        "oolongbench/oolong-synth", "id", "question", "answer", "answer_type"
+    )
     tasks = load_workload("oolong", options={"max_rows": None}).tasks
 
+    assert [task.metadata["source_id"] for task in tasks] == [
+        str(row["id"]) for row in rows
+    ]
     checked: Counter[str] = Counter()
     failures: list[str] = []
-    for task in tasks:
-        question = task.inputs["question"]
-        expected = task.answer
-        assert expected is not None, task.id
-        kind = str(expected.get("answer_type")).upper()
-        values = expected["values"]
-        for value in values:
-            right, wrong = _right_and_wrong(kind, value, question)
-            if not _is_correct(_in_the_form_asked_for(question, right), expected):
-                failures.append(f"{task.id}: {right!r} is right for {question!r}")
-            if wrong is None or wrong in values:
-                continue
-            if _is_correct(_in_the_form_asked_for(question, wrong), expected):
-                failures.append(f"{task.id}: {wrong!r} is wrong for {question!r}")
-            checked[kind] += 1
+    for row, task in zip(rows, tasks, strict=True):
+        question = row["question"]
+        assert task.inputs["question"] == question.strip()
+        kind = row["answer_type"].removeprefix("ANSWER_TYPE.")
+        rights, wrong = _right_and_wrong(
+            kind, _published_golds(row["answer"]), question
+        )
+        failures += [
+            f"{task.id}: {right!r} is right for {question!r}"
+            for right in rights
+            if not _is_correct(_in_the_form_asked_for(question, right), task.answer)
+        ]
+        if _is_correct(_in_the_form_asked_for(question, wrong), task.answer):
+            failures.append(f"{task.id}: {wrong!r} is wrong for {question!r}")
+        checked[kind] += 1
 
-    assert not failures, f"{len(failures)} of {len(tasks)}: {failures[:5]}"
+    assert not failures, f"{len(failures)} for {len(tasks)} tasks: {failures[:5]}"
     # A kind that went missing would otherwise pass unnoticed.
-    assert set(checked) == {
-        "COMPARISON",
-        "DATE",
-        "LABEL",
-        "MONTH_YEAR",
-        "NUMERIC",
-        "USER",
-    }
-    assert len(tasks) >= 5000
+    kinds = {"COMPARISON", "DATE", "LABEL", "MONTH_YEAR", "NUMERIC", "USER"}
+    assert set(checked) == kinds
+    assert len(rows) >= 5000
 
 
-def test_every_browsecomp_question_is_decoded(stream: StreamColumns) -> None:
-    """Failures name only the task: the logs of CI are public, and the dataset
-    is encoded so that its text never appears there."""
-    stream("query_id", "query", "answer")
-    tasks = load_workload("browsecomp_plus").tasks
-
-    encoded: list[str] = []
+def test_every_browsecomp_question_and_answer_is_decoded(
+    published_rows: Callable[..., Rows],
+) -> None:
+    misread: list[str] = []
     right_refused: list[str] = []
     wrong_accepted: list[str] = []
-    golds = [str((task.answer or {}).get("value")) for task in tasks]
-    for task, gold, other in zip(tasks, golds, golds[1:] + golds[:1], strict=True):
-        # Encoded text is one long word.
-        if len(task.inputs["question"].split()) <= 5:
-            encoded.append(task.id)
-        if not _is_correct(f"Exact Answer: {gold}", task.answer):
-            right_refused.append(task.id)
-        if other.casefold() != gold.casefold() and _is_correct(
-            f"Exact Answer: {other}", task.answer
-        ):
-            wrong_accepted.append(task.id)
+    with _no_dataset_text_in_errors():
+        rows = published_rows("Tevatron/browsecomp-plus", "query_id", "query", "answer")
+        tasks = load_workload("browsecomp_plus").tasks
+        source_ids = [task.metadata["source_query_id"] for task in tasks]
+        golds = [decode(row["answer"]).strip() for row in rows]
+        others = golds[1:] + golds[:1]
+        for row, task, gold, other in zip(rows, tasks, golds, others, strict=False):
+            if task.inputs["question"] != decode(row["query"]).strip():
+                misread.append(task.id)
+            if not _is_correct(f"Exact Answer: {gold}", task.answer):
+                right_refused.append(task.id)
+            if other.casefold() != gold.casefold() and _is_correct(
+                f"Exact Answer: {other}", task.answer
+            ):
+                wrong_accepted.append(task.id)
 
-    assert (encoded, right_refused, wrong_accepted) == ([], [], [])
-    assert len(golds) >= 800
+    assert source_ids == [row["query_id"] for row in rows]
+    assert (misread, right_refused, wrong_accepted) == ([], [], [])
+    assert len(source_ids) >= 800
 
 
 @pytest.mark.parametrize(
@@ -170,18 +217,20 @@ def test_a_task_comes_with_its_question_and_text(
     workload: str, question_field: str, id_field: str | None
 ) -> None:
     options = {} if workload == "browsecomp_plus" else {"max_rows": 1}
-    bundle = load_workload(workload, task_limit=1, options=options)
+    with _no_dataset_text_in_errors():
+        bundle = load_workload(workload, task_limit=1, options=options)
+        (task,) = bundle.tasks
+        question_words = len(task.inputs[question_field].split())
+        text_words = None
+        if id_field is not None:
+            # The text is only reachable through the tool the model gets.
+            (tool,) = bundle.tools
+            text = str(tool(**{id_field: task.inputs[id_field]}))
+            text_words = len(text.split())
 
-    (task,) = bundle.tasks
-    # Counted first, so that a failure does not print the text.
-    question_words = len(task.inputs[question_field].split())
+    # Encoded text has hardly any words.
     assert question_words > 5
-    if id_field is None:
-        return
-    # The text is only reachable through the tool the model gets.
-    (tool,) = bundle.tools
-    text_words = len(str(tool(**{id_field: task.inputs[id_field]})).split())
-    assert text_words > 100
+    assert text_words is None or text_words > 100
 
 
 def test_subtitles_are_paired_with_their_translation(
@@ -191,10 +240,19 @@ def test_subtitles_are_paired_with_their_translation(
     monkeypatch.setenv("RLMBENCHY_CACHE_DIR", str(tmp_path))
     bundle = load_workload("open_subtitles", options={"max_rows": 20})
 
+    (archive,) = tmp_path.rglob("*.zip")
+    with zipfile.ZipFile(archive) as published:
+        english, hindi = (
+            published.read(f"OpenSubtitles.en-hi.{language}").decode().split("\n")
+            for language in ("en", "hi")
+        )
     (tool,) = bundle.tools
-    sources = "".join(str(tool(task_id=task.id)) for task in bundle.tasks)
-    golds = "".join(str((task.answer or {}).get("value")) for task in bundle.tasks)
-    assert len(bundle.tasks) == 20
-    assert re.search("[a-z]", sources)
-    assert not re.search("[\u0900-\u097f]", sources)
-    assert re.search("[\u0900-\u097f]", golds)
+    pairs = [
+        (str(tool(task_id=task.id)).strip(), (task.answer or {}).get("value"))
+        for task in bundle.tasks
+    ]
+    # The same lines side by side, without those that are empty on one side.
+    lines = [(left.strip(), right.strip()) for left, right in zip(english, hindi)]
+    assert pairs == [pair for pair in lines if all(pair)][:20]
+    assert re.search("[a-z]", "".join(source for source, _ in pairs))
+    assert re.search("[\u0900-\u097f]", "".join(gold for _, gold in pairs))

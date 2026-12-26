@@ -23,6 +23,15 @@ def encode(value: Any) -> Any:
     return value
 
 
+def decode(text: str) -> str:
+    """Undo `encode` for one text, byte by byte and apart from the loader."""
+    key = hashlib.sha256(CANARY.encode()).digest()
+    data = base64.b64decode(text)
+    return bytes(
+        byte ^ key[index % len(key)] for index, byte in enumerate(data)
+    ).decode()
+
+
 def encode_row(row: dict[str, Any]) -> dict[str, Any]:
     return {
         name: value if name == "query_id" else encode(value)
