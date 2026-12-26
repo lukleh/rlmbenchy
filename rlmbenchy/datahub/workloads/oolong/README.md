@@ -65,12 +65,15 @@ The gold list is unwrapped and compared by `answer_type`: labels, numbers, user
 ids, dates, month and year, or a more/less/same comparison. The answer may be
 bare or carry the prefix the question asks for (`Label: incorrect`,
 `Answer: 41`); the last prefix wins, and only the line after it is read.
-Any other words in that line make the answer wrong.
+Any other words in that line make the answer wrong. Comparisons allow some
+filler, such as `label`, `the`, a remark in parentheses or after a comma.
 
 - When labels tie, the gold list holds all of them and naming any is right.
 - A comparison is also right when the two labels are swapped and the relation
   is reversed.
-- Numbers get no partial credit, unlike in the upstream evaluation script.
+- Numbers get no partial credit. The paper and the upstream script give
+  `0.75 ** abs(gold - answer)`, so the batch accuracy is a lower bound on their
+  score and cannot be compared with the published tables.
 
 ## Notes
 

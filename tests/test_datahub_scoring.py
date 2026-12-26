@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from rlmbenchy.datahub.scoring import score_answer
@@ -34,6 +36,10 @@ _LESS = _oolong(
 )
 _BEFORE = _oolong(
     "comparison", "more common", subject="spam", reference="before 2024-12-20"
+)
+_SAME = _oolong("comparison", "same frequency as", subject="spam", reference="ham")
+_SAME_BEFORE = _oolong(
+    "comparison", "the same frequency", subject="spam", reference="before 2024-12-20"
 )
 _TIE = _oolong("label", "Sci/Tech", "World")
 
@@ -72,6 +78,27 @@ _TIE = _oolong("label", "Sci/Tech", "World")
         ("Answer: correct is more common than incorrect", _LESS),
         ("Answer: spam is more common before 2024-12-20", _BEFORE),
         ("more common", _BEFORE),
+        ("Answer: 2022-10", _oolong("month_year", "October 2022")),
+        ("Answer: 10/2022", _oolong("month_year", "October 2022")),
+        ("Answer: label 'incorrect' is less common than label 'correct'", _LESS),
+        ("incorrect is less common than the label correct", _LESS),
+        ("incorrect is less common than correct (7 vs. 12)", _LESS),
+        ("less common than (7 vs. 12)", _LESS),
+        ("incorrect is less common than correct, by far", _LESS),
+        ("label correct is more common than label incorrect (12 vs. 7)", _LESS),
+        (
+            "spam is more common before 2024-12-20 than after 2024-12-20",
+            _BEFORE,
+        ),
+        (
+            "spam was more common before 2024-12-20, as compared to after 2024-12-20",
+            _BEFORE,
+        ),
+        ("same frequency as", _SAME),
+        ("Answer: ham is the same frequency as spam", _SAME),
+        ("Answer: spam is the same frequency as ham", _SAME),
+        ("same frequency", _SAME_BEFORE),
+        ("Answer: spam is the same frequency before 2024-12-20", _SAME_BEFORE),
     ],
 )
 def test_oolong_accepts_correct_answers(
@@ -105,6 +132,12 @@ def test_oolong_accepts_correct_answers(
         ("Answer: incorrect is not less common than correct", _LESS),
         ("less common than or more common than", _LESS),
         ("Answer: spam is more common after 2024-12-20", _BEFORE),
+        ("label correct is less common than label incorrect", _LESS),
+        ("incorrect is less common than correct, or not", _LESS),
+        ("incorrect is less common than spam (7 vs. 12)", _LESS),
+        ("spam is more common after 2024-12-20 than before 2024-12-20", _BEFORE),
+        ("Answer: spam is more common than ham", _SAME),
+        ("more common", _SAME_BEFORE),
     ],
 )
 def test_oolong_rejects_wrong_answers(
@@ -175,6 +208,9 @@ def test_normalized_accepts_the_same_answer_written_differently(
         ("-\u20b95", "\u20b95"),
         ("-US$5", "US$5"),
         ("5 -3", "5-3"),
+        ("x = 5", "x \u2260 5"),
+        ("x \u2208 A", "x \u2209 A"),
+        ("\u043c\u043e\u0438", "\u043c\u043e\u0439"),
         ("15", "1.5"),
         ("1 5", "1.5"),
         ("-5", "5"),
@@ -193,3 +229,11 @@ def test_normalized_accepts_the_same_answer_written_differently(
 )
 def test_normalized_rejects_a_different_answer(answer: str | None, gold: str) -> None:
     assert not _is_correct(answer, {"kind": "normalized", "value": gold})
+
+
+@pytest.mark.parametrize("filler", ["\n" * 50_000, "| --- | --- |\n" * 10_000])
+def test_long_runs_without_words_are_scored_quickly(filler: str) -> None:
+    started = time.perf_counter()
+    assert _is_correct(f"{filler}Answer: 1988", {"kind": "normalized", "value": "1988"})
+    # Reading the run again from every line would take a minute or more.
+    assert time.perf_counter() - started < 5

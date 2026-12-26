@@ -75,7 +75,7 @@ _DASHES = str.maketrans(
     dict.fromkeys("\u2010\u2011\u2012\u2013\u2014\u2015\u2212", "-")
 )
 _FREE_TEXT_LEAD_IN = re.compile(
-    r"^\W*(?:the |my )?(?:final |exact |correct )*answer[\s*]*(?:is\b|:)[\s:*]*",
+    r"^[^\w\n]*(?:the |my )?(?:final |exact |correct )*answer[\s*]*(?:is\b|:)[\s:*]*",
     re.IGNORECASE | re.MULTILINE,
 )
 
@@ -109,7 +109,15 @@ def _normalize_free_text(text: str) -> str:
     punctuation inside a number, such as the point in ``1.5``.
     """
     decomposed = unicodedata.normalize("NFD", text.translate(_DASHES).casefold())
-    chars = [char for char in decomposed if not "\u0300" <= char <= "\u036f"]
+    # The overlay that turns "=" into "\u2260" stays, and so does the breve that
+    # makes the Cyrillic "\u0438" another letter.
+    chars = [
+        char
+        for before, char in zip(" " + decomposed, decomposed, strict=False)
+        if not "\u0300" <= char <= "\u036f"
+        or char == "\u0338"
+        or (before, char) == ("\u0438", "\u0306")
+    ]
     value = re.sub(r"(?<=\d),(?=\d{3}(?!\d))", "", "".join(chars))
     value = value.replace("`", " ")
     value = _BLANK_BEFORE_PERCENT.sub("", value)
@@ -206,6 +214,29 @@ def _stated_oolong_answer(answer_text: str, answer_type: str) -> str:
     return _clean_oolong_text(text)
 
 
+def _names_side(text: str, side: str) -> bool:
+    """Tell whether text names one side of a comparison, or leaves it out.
+
+    Filler around the name is ignored: "the label X", "X (12 vs. 7)", "X, by far"
+    and, for a period, "before D than after D". A remark that could take the
+    answer back is not filler.
+    """
+    if text in ("", side):
+        return True
+    text = re.sub(r"^(?:the )?(?:label )?", "", text)
+    text = re.sub(r"\s*\([^()]*\)$", "", text)
+    if side.startswith("before "):
+        text = re.sub(
+            r",?\s+(?:than|as|(?:as )?compared (?:to|with)) after\b.*$", "", text
+        )
+    if text in ("", side):
+        return True
+    name, comma, remark = text.partition(", ")
+    return bool(
+        comma and name == side and not re.search(r"\b(?:not|or|but|unless)\b", remark)
+    )
+
+
 def _oolong_relation(text: str, *, subject: str, reference: str) -> str | None:
     """Read ``[subject is] more common than [reference]``, in either direction."""
     matches = list(_OOLONG_RELATION.finditer(text))
@@ -215,9 +246,14 @@ def _oolong_relation(text: str, *, subject: str, reference: str) -> str | None:
     relation = match.group(1) or match.group(2)
     left = re.sub(r"\s*\b(?:is|was)$", "", text[: match.start()].strip())
     right = text[match.end() :].strip()
-    if left in ("", subject) and right in ("", reference):
+    if _names_side(left, subject) and _names_side(right, reference):
         return relation
-    if reference and left == reference and right in ("", subject):
+    if (
+        reference
+        and left
+        and _names_side(left, reference)
+        and _names_side(right, subject)
+    ):
         return {"more": "less", "less": "more"}.get(relation, relation)
     return None
 

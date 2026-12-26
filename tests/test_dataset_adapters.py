@@ -6,6 +6,7 @@ import rlmbenchy.datahub.workloads.open_subtitles.source as open_subtitles_modul
 from rlmbenchy.datahub.workloads.browsecomp_plus.source import (
     browsecomp_row_to_task,
     decrypt_row,
+    load_browsecomp_plus_tasks,
 )
 from rlmbenchy.datahub.workloads.longbench_codeqa.source import (
     iter_longbench_codeqa_tasks,
@@ -360,3 +361,15 @@ def test_load_open_subtitles_tasks_uses_train_split_metadata(
     assert tasks[0]["dataset_meta"]["split"] == "train"
     # Only the fake rows hold this line; the real archive would not.
     assert "Good night." in repr(tasks[0])
+
+
+def test_loading_browsecomp_plus_tasks_decodes_the_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    row = encode_row({"query_id": "7", "query": "Which year?", "answer": "1988"})
+    monkeypatch.setattr("datasets.load_dataset", lambda *_args, **_kwargs: [row])
+
+    (task,) = load_browsecomp_plus_tasks(max_rows=1)
+
+    assert task["query"] == "Which year?"
+    assert task["expected"]["value"] == "1988"

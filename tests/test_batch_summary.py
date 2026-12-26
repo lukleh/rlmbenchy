@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import threading
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -127,6 +128,7 @@ def test_browsecomp_run_reports_its_accuracy(
     assert summary["unscored_count"] == 1
     assert summary["not_completed_count"] == 0
     assert summary["finalized_count"] == 3
+    assert summary["finalization_rate"] == pytest.approx(3 / 4)
     assert summary["tasks_with_exec_error"] == 1
 
     printed = capsys.readouterr().out
@@ -175,7 +177,10 @@ def test_oolong_run_scores_the_answer_format_the_question_asks_for(
 
 
 def test_a_batch_that_aborts_still_reports_what_it_finished(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, native_wire: NativeWire
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    native_wire: NativeWire,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     _serve_rows(
         monkeypatch,
@@ -201,6 +206,7 @@ def test_a_batch_that_aborts_still_reports_what_it_finished(
     assert summary["n_tasks"] == 3
     assert summary["not_completed_count"] == 2
     assert (summary["correct_count"], summary["scored_count"]) == (1, 1)
+    assert re.search(r"not_completed\W+2\b", capsys.readouterr().out)
 
 
 def test_a_batch_without_gold_answers_has_no_rate(tmp_path: Path) -> None:
