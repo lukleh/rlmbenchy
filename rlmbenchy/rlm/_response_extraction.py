@@ -10,18 +10,17 @@ API.
 
 from __future__ import annotations
 
-import ast
 import dataclasses
+import inspect
 import json
 import re
+from collections.abc import Iterable
 from typing import Any
 
+import dspy
+from dspy.clients.call_result import response_text
 from dspy.lm15 import Request, Response, TextPart, ThinkingPart
-
-# As in DSPy's chat adapter, a field marker opens its line.
-_DSPY_OUTPUT_FIELD_RE = re.compile(
-    r"^[ \t]*\[\[\s*##\s*([A-Za-z0-9_]+)\s*##\s*\]\]", re.MULTILINE
-)
+from dspy.utils.exceptions import AdapterParseError
 
 
 def safe_optional_int(value: Any) -> int | None:
@@ -47,110 +46,79 @@ def coerce_count(value: Any) -> int:
     return 0 if coerced is None else coerced
 
 
-_XML_OPENING_TAG_RE = re.compile(r"<([A-Za-z_][A-Za-z0-9_]*)\s*>")
-# What follows the closing tag of a field: another field, a closing code fence,
-# or the end of the answer.
-_XML_FIELD_END_RE = re.compile(r"\s*(?:<[A-Za-z_]|```|\Z)")
+# What can stand before an answer without making its start uncertain.
+_ANSWER_PREFIX_RE = re.compile(
+    r"\s*(?:(?:<(think(?:ing)?)>.*?</\1>|```(?:xml|json)?(?=\s))\s*)*", re.DOTALL
+)
 
 
-def _json_field_text(text: str, start: int, field_name: str) -> str | None:
-    """A string field of the JSON object that begins at ``start``."""
+def _opening_field_text(
+    text: str, field_name: str, output_fields: Iterable[str]
+) -> str | None:
+    """A field that opens an answer DSPy could not read, in any of its formats.
 
+    Only the start of such an answer is certain to be a field. Further on, the
+    same tag, key or marker can be an example in prose or text of the code.
+    """
+
+    name = re.escape(field_name)
+    others = "|".join(
+        re.escape(other) for other in output_fields if other != field_name
+    )
+    next_field = rf"<(?:{others})(?=[\s>])|\[\[\s*##\s*\w+\s*##\s*\]\]"
+    prefix = _ANSWER_PREFIX_RE.match(text)
+    if prefix is None or re.search(next_field, prefix.group()):
+        # A thought that was never closed, up to such a tag in the code.
+        return None
+    start = prefix.end()
+    # The value ends at its closing tag, at anything that opens another field, or
+    # with an answer that was cut off.
+    opening = re.compile(
+        rf"(?:<{name}\s*>|\[\[\s*##\s*{name}\s*##\s*\]\])"
+        rf"(.*?)(?:(</{name}\s*>)|{next_field}|\Z)",
+        re.DOTALL,
+    ).match(text, start)
+    if opening is not None:
+        value = opening.group(1)
+        # Without a closing tag, a fence in it can be the code.
+        return value if opening.group(2) else value.split("```")[0]
+    string = re.compile(rf'\{{\s*"{name}"\s*:\s*("(?:[^"\\]|\\.)*)', re.DOTALL).match(
+        text, start
+    )
+    if string is None:
+        return None
     try:
-        parsed, _ = json.JSONDecoder().raw_decode(text, start)
-    except (ValueError, RecursionError):
-        # DSPy's JSON adapter repairs an answer that was cut off or is not
-        # quite JSON. Its leading field is still readable in that case.
-        leading = re.compile(
-            rf'\{{\s*"{re.escape(field_name)}"\s*:\s*("(?:[^"\\]|\\.)*")', re.DOTALL
-        ).match(text, start)
-        if leading is None:
-            return None
-        try:
-            parsed = {field_name: json.loads(leading.group(1), strict=False)}
-        except ValueError:
-            return None
-    value = parsed.get(field_name) if isinstance(parsed, dict) else None
-    if isinstance(value, str):
-        return value.strip() or None
-    return None
-
-
-def _xml_field_value(text: str, start: int, name: str) -> tuple[str, int]:
-    """The value of the field whose opening tag ends at ``start``, and the
-    position after its closing tag.
-
-    As in DSPy's XML adapter, a closing tag ends the field only where another
-    field or the end of the answer follows. One followed by more text belongs
-    to the value.
-    """
-
-    closing_tag = re.compile(rf"</{re.escape(name)}\s*>")
-    for closing in closing_tag.finditer(text, start):
-        if _XML_FIELD_END_RE.match(text, closing.end()):
-            return text[start : closing.start()], closing.end()
-    return text[start:], len(text)
-
-
-def _xml_or_json_output_field_text(raw: str, field_name: str) -> str | None:
-    """Read an output field the XML or JSON adapter asked the model to write.
-
-    Only a field of the answer itself counts. The same tag or key inside
-    another field, such as the code of a step, is the model's data, and so is
-    a tag in the middle of a sentence.
-    """
-
-    # Everything before `pos` is read: fields that are not the one asked for,
-    # and angle brackets that open no field.
-    pos = 0
-    brace = raw.find("{")
-    while True:
-        angle = raw.find("<", pos)
-        if 0 <= brace < pos:
-            brace = raw.find("{", pos)
-        if brace >= 0 and (angle < 0 or brace < angle):
-            return _json_field_text(raw, brace, field_name)
-        if angle < 0:
-            return None
-        opening = _XML_OPENING_TAG_RE.match(raw, angle)
-        line_start = max(raw.rfind("\n", pos, angle) + 1, pos)
-        if opening is None or raw[line_start:angle].strip():
-            pos = angle + 1
-            continue
-        value, end = _xml_field_value(raw, opening.end(), opening.group(1))
-        if opening.group(1) == field_name:
-            return value.strip() or None
-        pos = end
-
-
-def extract_dspy_output_field_text(text: Any, field_name: str) -> str | None:
-    raw = str(text or "")
-    if not raw.strip():
+        return json.loads(f'{string.group(1)}"', strict=False)
+    except ValueError:
         return None
 
-    matches = list(_DSPY_OUTPUT_FIELD_RE.finditer(raw))
-    if not matches:
-        return _xml_or_json_output_field_text(raw, field_name.strip())
 
-    target = field_name.strip().lower()
-    for index, match in enumerate(matches):
-        name = str(match.group(1) or "").strip().lower()
-        if name != target:
-            continue
-        start = match.end()
-        end = matches[index + 1].start() if index + 1 < len(matches) else len(raw)
-        value = raw[start:end].strip()
-        if not value:
-            return None
-        try:
-            parsed = ast.literal_eval(value)
-        except Exception:
-            # Any text can follow the marker; most of it is no Python literal.
-            parsed = None
-        if isinstance(parsed, str):
-            value = parsed.strip()
-        return value or None
-    return None
+def _output_field_text(
+    text: str, field_name: str, adapter: dspy.Adapter, signature: type[dspy.Signature]
+) -> str | None:
+    """An output field of the answer, as the adapter that asked for it reads it."""
+
+    if not text or field_name not in signature.output_fields:
+        return None
+    # Without DSPy's wrapper, which would report a parse of the run to callbacks.
+    parse = inspect.unwrap(type(adapter).parse)
+    try:
+        value = parse(adapter, signature, text).get(field_name)
+    except AdapterParseError:
+        value = _opening_field_text(text, field_name, signature.output_fields)
+    except Exception:
+        # The step reports what went wrong. The response must be logged anyway.
+        return None
+    if isinstance(value, dspy.Reasoning):
+        value = value.content
+    if not isinstance(value, str):
+        return None
+    try:
+        # An escape such as \ud800 is half of a character, and no file takes it.
+        value.encode()
+    except UnicodeEncodeError:
+        return None
+    return value.strip() or None
 
 
 # ---------------------------------------------------------------------------
@@ -215,18 +183,27 @@ def extract_preview(response: Any, outputs: Any = None) -> str:
     return preview or lm_outputs_preview(outputs)
 
 
-def extract_reasoning(response: Any) -> str | None:
+def extract_reasoning(
+    response: Any,
+    adapter: dspy.Adapter | None = None,
+    signature: type[dspy.Signature] | None = None,
+) -> str | None:
     """The reasoning of the step.
 
     The `reasoning` field the model was asked to write is the reasoning of
-    the step. The provider's own reasoning stands in where the answer has no
-    such field.
+    the step. ``adapter`` and ``signature`` are the ones the prompt was written
+    with; a plain prompt call has none. The provider's own reasoning stands in
+    where the answer has no such field.
     """
 
     first = _first(response)
     if first is None:
         return None
-    written = extract_dspy_output_field_text(_text(first, TextPart), "reasoning")
+    written = None
+    if adapter is not None and signature is not None:
+        written = _output_field_text(
+            response_text(first) or "", "reasoning", adapter, signature
+        )
     return written or _text(first, ThinkingPart).strip() or None
 
 

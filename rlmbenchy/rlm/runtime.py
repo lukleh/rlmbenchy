@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -155,6 +156,12 @@ def _logged_request_options(
     return logged
 
 
+# The parent call, adapter and signature of the prompt DSPy wrote last. DSPy runs
+# callbacks in the context of the call, so parallel calls do not see each other's.
+_ANSWER_FORMAT: ContextVar[tuple[str | None, dspy.Adapter, type[dspy.Signature]] | None]
+_ANSWER_FORMAT = ContextVar("answer_format", default=None)
+
+
 class LMLoggingCallback(BaseCallback):
     """DSPy callback that emits call-level telemetry events.
 
@@ -194,6 +201,27 @@ class LMLoggingCallback(BaseCallback):
         exception: BaseException | None = None,
     ) -> None:
         pass
+
+    # ------------------------------------------------------------------
+    # Adapter lifecycle — which format the next LM call answers in
+    # ------------------------------------------------------------------
+
+    def on_adapter_format_start(
+        self,
+        call_id: str,
+        instance: Any,
+        inputs: dict[str, Any],
+    ) -> None:
+        _ANSWER_FORMAT.set((ACTIVE_CALL_ID.get(None), instance, inputs["signature"]))
+
+    def on_adapter_parse_start(
+        self,
+        call_id: str,
+        instance: Any,
+        inputs: dict[str, Any],
+    ) -> None:
+        # All candidates are in. A prompt call that follows is no step.
+        _ANSWER_FORMAT.set(None)
 
     # ------------------------------------------------------------------
     # Step lifecycle (StepObserver protocol — RLM loop owns step events)
@@ -253,7 +281,15 @@ class LMLoggingCallback(BaseCallback):
             {"prompt": prompt, "messages": payload_messages}
         )
 
+        # An adapter sends a request, and has the same parent as the LM it calls.
+        answer_format = _ANSWER_FORMAT.get()
+        if answer_format is not None and (
+            answer_format[0] != parent_call_id or not isinstance(raw_prompt, Request)
+        ):
+            answer_format = None
+
         self._inflight[call_id] = {
+            "answer_format": answer_format,
             "request_index": self._request_index,
             "started_at": time.perf_counter(),
             "lm": instance,
@@ -422,7 +458,8 @@ class LMLoggingCallback(BaseCallback):
         response_message = extract_message(response)
         if response_message is not None:
             response_data["response_message"] = response_message
-        reasoning_text = extract_reasoning(response)
+        _, adapter, signature = context.get("answer_format") or (None, None, None)
+        reasoning_text = extract_reasoning(response, adapter, signature)
         if reasoning_text is not None:
             response_data["reasoning_text"] = reasoning_text
         finish_reason = extract_finish_reason(response)
