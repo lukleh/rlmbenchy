@@ -1,35 +1,19 @@
 # Docs
 
-## Specifications
+These files hold what the code does not say: intent, reasons, and how DSPy and
+the providers behave.
 
-- `SPEC.md` — project intent, invariants, named roles, soundness check.
-- `RLM.md` — RLM loop algorithm and divergences from the paper.
-- `WORKLOADS.md` — workload contract.
-- `LOGS.md` — telemetry log event contract.
-- `GLOSSARY.md` — terms used across the above.
+- [`SPEC.md`](SPEC.md): intent, invariants, terms.
+- [`RLM.md`](RLM.md): where the loop differs from the paper, and why.
+- [`WORKLOADS.md`](WORKLOADS.md): rules for workloads and task ids.
+- [`LOGS.md`](LOGS.md): how to read the run logs.
+- [`adr/dspy.md`](adr/dspy.md): why the project is built on DSPy, and what to
+  check when DSPy is upgraded.
+- [`guides/REVIEW_PROMPT_ADDITIONS.md`](guides/REVIEW_PROMPT_ADDITIONS.md):
+  notes for reviewers.
+- [`reference/`](reference/README.md): converted copies of the RLM paper, and
+  reading notes.
 
-## Schemas
-
-- `schemas/otel-log-v1.schema.json` — JSON Schema for one
-  `rlmbenchy_otel` JSONL record.
-
-## Orientation
-
-- `ARCHITECTURE.md` — one-page map: flow, layers, pointers.
-- `SIMPLIFICATION_PLAN.md` — phased plan for reducing accidental complexity.
-
-## Reference
-
-- `reference/2512.24601v2.md` — Markdown conversion of RLM paper v2;
-  [original paper](https://arxiv.org/abs/2512.24601v2).
-- `reference/2512.24601v3.md` — Markdown conversion of RLM paper v3;
-  [original paper](https://arxiv.org/abs/2512.24601v3).
-- `reference/README.md` — attribution and license details for the converted
-  paper text and extracted figures.
-- `reference/gepa-vista-related-work.md` — GEPA, VISTA, and related
-  prompt optimization reading notes.
-
-## Other
-
-- `PACKAGING.md` — flat vs `src/` layout rationale.
-- `guides/REVIEW_PROMPT_ADDITIONS.md` — repo-specific review guidance.
+LM profiles are described in
+[`rlmbenchy/resources/lm_profiles/README.md`](../rlmbenchy/resources/lm_profiles/README.md),
+each workload in its own directory under `rlmbenchy/datahub/workloads/`.

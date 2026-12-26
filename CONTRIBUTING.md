@@ -47,8 +47,24 @@ uv run pytest -q -m live_data
 The tests of the Docker REPL backend are skipped when Docker is not running,
 except in CI, where they fail.
 
+`rlmbenchy/visualizers/web/static/app.js` is generated from `src/app.ts` by the
+build and is checked in. Edit the TypeScript, then rebuild. The HTML and CSS
+beside it are written by hand.
+
 ## Pull requests
 
 Keep changes focused, add tests for behavior changes, update relevant docs, and
 include the validation commands you ran. Never commit credentials, private
 datasets, generated run outputs, or sensitive log files.
+
+## Releasing
+
+1. Set a new version in `pyproject.toml`.
+2. Run the checks above and `./scripts/check-wheel.sh`, which installs the wheel
+   away from the checkout and tries the CLI and the bundled files.
+3. Run `uv build`, upload the files in `dist/` to TestPyPI, and try that
+   installation.
+4. Publish the same files to PyPI.
+
+Release notes keep the ChatGPT subscription profiles marked as experimental and
+repeat the warnings about `~/.codex/auth.json` from the README.

@@ -1,72 +1,30 @@
 # Workloads
 
-Specifies the workload contract. `SPEC.md` gives the high-level invariants; this file gives the contract workloads must satisfy.
+A workload supplies tasks, a DSPy signature, REPL tools and metadata; the types
+are in `rlmbenchy/datahub/types.py`. The library knows nothing of datasets, so
+everything specific to one is settled in the workload. To add one, copy the
+shape of an existing directory under `rlmbenchy/datahub/workloads/`, `README.md`
+and `setup.md` included, and register it in `catalog_builtins.py`.
 
-## Intent
+## Rules
 
-A workload is a benchmark unit the workbench runs through the RLM library. It provides:
+- The keys of `WorkloadTask.inputs` match the input fields of the signature.
+- Metadata is JSON-serializable and never shown to the model.
+- The same source and options give the same tasks.
+- Large corpora go behind a tool, not into `inputs`. That keeps prompts small
+  and the use of the data visible in the log.
+- Each workload has its own signature. One shared schema would push
+  special cases into the runner.
 
-- The tasks (what to solve).
-- The DSPy signature for those tasks (input/output shape for the LM).
-- The dataset-specific tools for the REPL.
-- Provenance metadata for logs.
+## Task ids
 
-The workload layer exists because the library is signature-agnostic — it doesn't know about datasets, task schemas, or task selection. Workloads answer all dataset-specific questions before the RLM loop starts.
-
-## The contract
-
-Defined in `rlmbenchy/datahub/types.py`.
-
-**`WorkloadTask`** — one unit of work.
-
-- `id`: stable benchmark identifier.
-- `inputs`: model-facing dict; keys match the workload signature's input fields.
-- `answer`: optional reference (gold label).
-- `metadata`: host-side only (provenance, bookkeeping).
-
-**`WorkloadBundle`** — the loaded workload.
-
-- `workload_name`, `tasks`, `tools`, `signature` (DSPy), `metadata`.
-
-**`WorkloadLoader`** — callable shape:
-
-```python
-def load_workload(
-    task_limit: int | None,
-    task_id: str | None,
-    options: dict[str, Any],
-) -> WorkloadBundle: ...
-```
-
-## Invariants
-
-- One workload per run.
-- `WorkloadTask.inputs` keys exactly match `WorkloadBundle.signature` input fields.
-- `WorkloadTask.id` values are canonical ids for the loaded task, not blindly reused source ids. They are unique within a loaded `WorkloadBundle`.
-- `WorkloadTask.metadata` and `WorkloadBundle.metadata` are host-side only; never passed to the model.
-- Loader output is deterministic given the same source and options.
-- Workload metadata is JSON-serializable.
-
-## Task selection
-
-- `task_id` is an exact selector after string trimming. It is not a prefix, substring, row offset, or pattern.
-- Workloads must define how the canonical id is derived. Source-backed workloads should include the dimensions that make a task distinct, such as workload name, config, split, direction, template/query index, source row position, and the native source id when present.
-- Native dataset ids belong in metadata unless they are already part of a canonical id. Authored local task files are stricter: explicit duplicate ids are invalid input rather than being silently rewritten.
-- `task_id` selection is independent of `task_limit`; asking for one id must be able to find that id even when it is outside the default preview or smoke-run limit.
-- For large or remote sources, loaders should push `task_id` into the source iteration path and stop once the selected task is found. Targeted inspection should not materialize the full archive just to select one row.
-- `task_limit` applies to enumeration paths (`task_id is None`) and keeps preview/smoke loads bounded. Workloads may define whether the limit counts raw source rows or valid emitted tasks, but the behavior should be deterministic and documented locally when non-obvious.
-- Duplicate canonical ids are rejected when a bundle is loaded. Targeted streaming lookup may stop at the first matching id for performance; use a full load or the audit helpers when the goal is to prove a source has no duplicates.
-
-## Design choices
-
-- **Signatures are per-workload, not shared.** The library doesn't own one fixed task schema. Different evaluation surfaces need different model input shapes; forcing one schema creates runner-level conditionals.
-- **`task_limit` semantics are workload-owned.** Different selection models exist (authored tasks, dataset rows, authored queries over corpora); the loader API is shared, but "N tasks" means what the workload says it means.
-- **Large corpora go behind tools, not into `inputs`.** Keeps prompts small, tool usage observable, and workload behavior intentional.
-
-## Where this is in code
-
-- Shared types: `rlmbenchy/datahub/types.py`.
-- Workload registry: `rlmbenchy/datahub/workloads/__init__.py`.
-- Per-workload loaders: `rlmbenchy/datahub/workloads/<name>/`.
-
-To author a new workload, read an existing one in `rlmbenchy/datahub/workloads/` and follow the same shape.
+- A task id is matched exactly, after trimming.
+- For a remote dataset, build the id from everything that makes the task
+  distinct (config, split, direction, query index, row, source id). A source id
+  alone is unique only within one view. Keep it in the metadata.
+- In a local task file, a duplicate id is an error, never rewritten.
+- Asking for one id must find it beyond `task_limit` and `max_rows`, and should
+  stop reading there. Such a lookup cannot notice a duplicate later in the
+  source; a full load does.
+- What `task_limit` counts is up to the workload. Document it there when it is
+  not obvious.

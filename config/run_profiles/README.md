@@ -1,26 +1,22 @@
 # Run Profiles
 
-Run profiles are optional TOML files that wire workloads to one or more LM
-profiles.
-
-Use a run profile when you want to bundle:
-
-- `lm_profile = "model-..."`
-- optional `sub_lm_profile = "model-..."`
-- `workload` and `[workload.options]`
-- `task_limit`
-- `adapter_mode` (`auto`, `chat`, `json`, or `xml`; `auto` is ChatAdapter with
-  its JSON fallback, while `chat` and `xml` never fall back to JSON)
-- `log_dir`
-
-Keep LM endpoint/model/request settings in `rlmbenchy/resources/lm_profiles/`. Run profiles
-should reference those LM profiles rather than embedding a second LM definition.
-
-Example:
+A run profile is a TOML file that names an LM profile and a workload:
 
 ```toml
-lm_profile = "model-chatgpt-gpt-6.2-sol_low"
-sub_lm_profile = "model-openrouter-qwen-qwen3-14b"
-workload = "tasks_v0"
+lm_profile = "model-openrouter-openai-gpt-oss-120b_high"
+sub_lm_profile = "model-openrouter-openai-gpt-oss-20b_high"  # for llm_query; optional
+workload = "longcot"
 task_limit = 1
+adapter_mode = "auto"
+
+[workload_options]
+config = "math"
 ```
+
+- `adapter_mode` is `auto`, `chat`, `json` or `xml`. `auto` is the chat adapter
+  with DSPy's JSON fallback; `chat` and `xml` never fall back.
+- The REPL runs in Docker unless `[repl]` sets `backend = "local"`, which runs
+  model-generated code as your user.
+- The remaining keys and their defaults are in `BenchRunConfig`
+  (`rlmbenchy/workbench/config.py`).
+- Endpoint and request settings belong in an LM profile, not here.
