@@ -57,10 +57,11 @@ include = ["rlmbenchy*"]
 "rlmbenchy.visualizers.web" = ["static/*.css", "static/*.html", "static/*.js"]
 
 [tool.pytest.ini_options]
-addopts = "-m 'not live_llm'"
+addopts = "-m 'not live_llm and not live_data'"
 testpaths = ["tests"]
 markers = [
     "live_llm: hits real LLM endpoints (OpenRouter, ChatGPT, etc.) and real REPL runtime. COSTS REAL MONEY. Excluded by default; opt in with `pytest -m live_llm`.",
+    "live_data: reads the published benchmark datasets over the network. Free, takes about a minute. Excluded by default; opt in with `pytest -m live_data`.",
 ]
 
 [tool.vulture]

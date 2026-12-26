@@ -34,6 +34,17 @@ Tests marked `live_llm` use real model providers and may cost money. They are
 excluded from the default test command and should not be required for ordinary
 pull requests.
 
+Tests marked `live_data` read the published benchmark datasets and check that
+every gold answer can be scored. They need no credentials and call no model. CI
+runs them weekly; run them yourself when you change a dataset loader or the
+scoring:
+
+```bash
+uv run pytest -q -m live_data
+```
+
+The tests of the Docker REPL backend are skipped when Docker is not running.
+
 ## Pull requests
 
 Keep changes focused, add tests for behavior changes, update relevant docs, and

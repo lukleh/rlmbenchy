@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import shutil
+import subprocess
 import threading
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -20,11 +23,43 @@ from rlmbenchy.logger.batch_summary import (
     write_batch_summary,
 )
 from rlmbenchy.visualizers.web.server import DEFAULT_STATIC_DIR, _build_handler
+from rlmbenchy.workbench.config import ReplSpec
 from tests.browsecomp_encoding import encode_row
 from tests.lm_wire import NativeWire
 
 
-def _write_config(tmp_path: Path, workload: str, task_limit: int) -> Path:
+def _docker(*args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["docker", *args], capture_output=True, check=False, text=True, timeout=300
+    )
+
+
+@pytest.fixture(scope="module")
+def docker_image() -> str:
+    """The image of the default REPL, pulled before a run has to wait for it."""
+    if shutil.which("docker") is None or _docker("info").returncode != 0:
+        # A silent skip in CI would look like a pass.
+        if os.getenv("CI"):
+            pytest.fail("The Docker REPL tests need Docker")
+        pytest.skip("The Docker REPL tests need Docker")
+    image = ReplSpec().docker_image
+    if _docker("image", "inspect", image).returncode != 0:
+        pulled = _docker("pull", image)
+        assert pulled.returncode == 0, pulled.stderr
+    return image
+
+
+@pytest.fixture(params=["local", "docker"])
+def repl(request: pytest.FixtureRequest) -> str:
+    """Both REPL backends, as `docker` is the default one of a run."""
+    if request.param == "docker":
+        request.getfixturevalue("docker_image")
+    return request.param
+
+
+def _write_config(
+    tmp_path: Path, workload: str, task_limit: int, repl: str = "local"
+) -> Path:
     path = tmp_path / "run.toml"
     path.write_text(
         f"""
@@ -40,7 +75,7 @@ model = "openai/made-up"
 api_key = "test-key"
 
 [repl]
-backend = "local"
+backend = "{repl}"
 """,
         encoding="utf-8",
     )
@@ -51,14 +86,23 @@ def _serve_rows(monkeypatch: pytest.MonkeyPatch, rows: list[dict[str, Any]]) -> 
     monkeypatch.setattr("datasets.load_dataset", lambda *_args, **_kwargs: rows)
 
 
-def _answer_by_question(wire: NativeWire, answers: dict[str, str]) -> None:
+def _answer_by_question(
+    wire: NativeWire, answers: dict[str, str], repl: str = "local"
+) -> None:
     """Let the model's code look up the question it was given.
 
     A question that is not listed fails in the REPL until the budget runs out.
+    So does every question when the code does not run where it should.
     """
+    place = "import os\n" + (
+        "assert os.path.exists('/.dockerenv')"
+        if repl == "docker"
+        else f"assert os.getppid() == {os.getpid()}"
+    )
     wire.answer = lambda _body: (
         "[[ ## reasoning ## ]]\nKnown.\n\n"
-        f"[[ ## code ## ]]\n```python\nSUBMIT(answer={answers!r}[question])\n```\n\n"
+        f"[[ ## code ## ]]\n```python\n{place}\n"
+        f"SUBMIT(answer={answers!r}[question])\n```\n\n"
         "[[ ## completed ## ]]"
     )
 
@@ -88,6 +132,7 @@ def test_browsecomp_run_reports_its_accuracy(
     monkeypatch: pytest.MonkeyPatch,
     native_wire: NativeWire,
     capsys: pytest.CaptureFixture[str],
+    repl: str,
 ) -> None:
     golds = {
         "Which university?": "Made-Up University",
@@ -109,9 +154,10 @@ def test_browsecomp_run_reports_its_accuracy(
             "Which year?": "1989",
             "Which river?": "Unknown",
         },
+        repl,
     )
 
-    main(["run", "--config", str(_write_config(tmp_path, "browsecomp_plus", 4))])
+    main(["run", "--config", str(_write_config(tmp_path, "browsecomp_plus", 4, repl))])
 
     log_dir = tmp_path / "logs"
     written = _only_summary(log_dir)
@@ -141,7 +187,10 @@ def test_browsecomp_run_reports_its_accuracy(
 
 
 def test_oolong_run_scores_the_answer_format_the_question_asks_for(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, native_wire: NativeWire
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    native_wire: NativeWire,
+    repl: str,
 ) -> None:
     rows = [
         ("Most common label?", "['incorrect']", "LABEL"),
@@ -168,9 +217,10 @@ def test_oolong_run_scores_the_answer_format_the_question_asks_for(
             "Least common label?": "Label: incorrect",
             "How many are ham?": "Answer: 41",
         },
+        repl,
     )
 
-    main(["run", "--config", str(_write_config(tmp_path, "oolong", 3))])
+    main(["run", "--config", str(_write_config(tmp_path, "oolong", 3, repl))])
 
     tasks = _only_summary(tmp_path / "logs")["tasks"]
     assert [task["correctness"] for task in tasks] == [True, False, True]

@@ -82,7 +82,7 @@ def _block_external_network(
     Yields the refused hosts.
     """
     refused: list[str] = []
-    if request.node.get_closest_marker("live_llm") is not None:
+    if any(map(request.node.get_closest_marker, ("live_llm", "live_data"))):
         yield refused
         return
 
