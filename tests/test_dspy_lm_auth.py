@@ -378,7 +378,7 @@ _FAILED_STREAMS = [
 def test_dspy_returns_a_failed_response_as_an_empty_answer(
     native_wire: NativeWire,
 ) -> None:
-    """The DSPy 3.5.0 behaviour `ProfileLM` exists for: a stream that
+    """The DSPy behaviour `ProfileLM` exists for: a stream that
     ends in `response.failed` comes back as an answer with no text and no
     usage. When this test fails, DSPy reports the failure itself and the
     check in `ProfileLM.update_history` can go."""

@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import dspy
 import pytest
@@ -25,6 +25,7 @@ from rlmbenchy.workbench.config import LMProfile, load_lm_profile
 from tests.lm_profile_checks import PROFILE_PATHS
 from tests.lm_wire import (
     CODEX_ACCOUNT_ID,
+    JSON_ANSWER,
     PROVIDER_REASONING,
     FakeResponse,
     NativeWire,
@@ -115,6 +116,23 @@ _SUBSCRIPTION_WIRE: dict[str, dict[str, Any]] = {
         "store": False,
     }
     for effort in ("low", "medium", "high", "xhigh", "max")
+}
+# The answer format of a step in JSON format. DSPy asks for a strict schema where
+# its bundled model metadata says the model takes one, as it does for this model.
+_STEP_SCHEMA_FORMAT = {
+    "type": "json_schema",
+    "name": "DSPyProgramOutputs",
+    "schema": {
+        "type": "object",
+        "title": "DSPyProgramOutputs",
+        "properties": {
+            "reasoning": {"type": "string", "title": "Reasoning"},
+            "code": {"type": "string", "title": "Code"},
+        },
+        "required": ["reasoning", "code"],
+        "additionalProperties": False,
+    },
+    "strict": True,
 }
 _OPENROUTER_QWEN3_14B = "model-openrouter-qwen-qwen3-14b"
 _OPENROUTER = {
@@ -535,10 +553,11 @@ def test_subscription_profile_request_is_the_pinned_one(
     """A ChatGPT subscription profile goes to DSPy's `openai-codex` route as
     written: one fixed address, the profile's reasoning effort, and the token
     and account of the Codex login DSPy reads itself. The run seed is not
-    sent. In `json` mode DSPy also asks the backend for a JSON object."""
+    sent. In `json` mode DSPy also asks for an answer that fits the schema of
+    the step."""
     body = dict(_SUBSCRIPTION_WIRE[stem])
     if call == "json":
-        body["text"] = {"format": {"type": "json_object"}}
+        body["text"] = {"format": _STEP_SCHEMA_FORMAT}
 
     result = _call(_build(_PROFILES[stem]), call)
 
@@ -550,6 +569,52 @@ def test_subscription_profile_request_is_the_pinned_one(
     assert headers["chatgpt-account-id"] == CODEX_ACCOUNT_ID
     assert headers["originator"] == "lm15"
     assert headers["openai-beta"] == "responses=experimental"
+
+
+@pytest.mark.parametrize("stem", _SUBSCRIPTION_PROFILES)
+def test_subscription_retry_of_an_unreadable_step_asks_for_the_schema(
+    stem: str, wire: NativeWire
+) -> None:
+    """`auto` mode asks again in JSON format when an answer does not parse, and
+    only that second request carries the schema."""
+    wire.answer = lambda body: JSON_ANSWER if "text" in body else "no fields here"
+
+    prediction = _call(_build(_PROFILES[stem]), "auto")
+
+    assert prediction.reasoning == "Inspect first."
+    first, second = wire.options(0), wire.options(1)
+    assert len(wire.bodies) == 2
+    assert first == _SUBSCRIPTION_WIRE[stem]
+    assert second == {**first, "text": {"format": _STEP_SCHEMA_FORMAT}}
+
+
+@pytest.mark.parametrize(
+    ("output_type", "answer"), [(Literal["yes", "no"], "yes"), (bool, True)]
+)
+def test_response_log_has_the_text_of_an_answer_dspy_returns_as_data(
+    output_type: Any, answer: str | bool, wire: NativeWire
+) -> None:
+    """For a schema with a choice or a boolean DSPy hands the answer back as
+    data, not as text. The log shows it all the same."""
+    text = json.dumps({"answer": answer})
+    wire.answer = lambda body: text
+    signature = dspy.Signature("question -> answer").with_updated_fields(
+        "answer", type_=output_type
+    )
+    callback, records = _request_log()
+
+    with dspy.context(
+        lm=_build(_PROFILES["model-chatgpt-gpt-6.2-sol_low"]),
+        adapter=build_adapter("json"),
+        callbacks=[callback],
+    ):
+        prediction = dspy.Predict(signature)(question="Is it?")
+
+    assert prediction.answer == answer
+    (response,) = _events(records, "llm.response")
+    assert json.loads(response["data"]["response_text"]) == {"answer": answer}
+    message = response["data"]["response_message"]
+    assert json.loads(message["content"]) == {"answer": answer}
 
 
 @pytest.mark.parametrize("stem", _SUBSCRIPTION_PROFILES)
