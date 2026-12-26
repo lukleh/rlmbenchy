@@ -201,16 +201,27 @@ def _clean_oolong_text(text: str) -> str:
 
 
 def _stated_oolong_answer(answer_text: str, answer_type: str) -> str:
-    """Return what follows the last ``Label:``/``Answer:`` style prefix."""
-    prefix = _OOLONG_PREFIXES.get(answer_type, "answer")
+    """Return what follows the last ``Label:``/``Answer:`` style prefix.
+
+    A prefix that starts a line or sentence, or a "final answer:", beats one
+    inside a sentence, which can belong to a remark after the answer.
+    """
+    name = _OOLONG_PREFIXES.get(answer_type, "answer")
     text = _OOLONG_MARKUP.sub("", answer_text)
-    pattern = rf"\b(?:answer|{prefix})\s*:"
-    if answer_type == "user":
-        # Inside a line, "user ID:" can belong to a remark about another user.
-        pattern += r"|^[ \t>-]*user\s+id\s*:"
-    stated = re.split(pattern, text, flags=re.IGNORECASE | re.MULTILINE)
-    if len(stated) > 1:
-        text = stated[-1].strip().split("\n", 1)[0]
+    # Inside a sentence, "user ID:" can belong to a remark about another user.
+    user_id = r"(?:[ \t]+id)?" if answer_type == "user" else ""
+    prefix = (
+        r"(?:(?:the|my) )?(?:(?:final|exact|correct) )*"
+        rf"(?:answer|{name}{user_id})\s*:"
+    )
+    leading = rf"(?:^[ \t>#|\u2022-]*|(?<=[.!?] )){prefix}|\bfinal answer\s*:"
+    for pattern in (leading, rf"\b(?:answer|{name})\s*:"):
+        stated = re.split(pattern, text, flags=re.IGNORECASE | re.MULTILINE)
+        if len(stated) > 1:
+            line = stated[-1].strip().split("\n", 1)[0]
+            # "Answer: Label: X" repeats the prefix.
+            text = re.sub(rf"^(?:{prefix}\s*)+", "", line, flags=re.IGNORECASE)
+            break
     return _clean_oolong_text(text)
 
 

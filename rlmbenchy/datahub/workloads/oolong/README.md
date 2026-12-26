@@ -64,7 +64,9 @@ The full context stays behind a tool:
 The gold list is unwrapped and compared by `answer_type`: labels, numbers, user
 ids, dates, month and year, or a more/less/same comparison. The answer may be
 bare or carry the prefix the question asks for (`Label: incorrect`,
-`Answer: 41`); the last prefix wins, and only the line after it is read.
+`Answer: 41`). The last prefix that starts a line or sentence wins, as does a
+later `final answer:`; one inside another sentence counts only if there is no
+such prefix. Only the line after the prefix is read.
 Any other words in that line make the answer wrong. Comparisons allow a short
 list of known filler: `the` and `label` before a name, one count in
 parentheses after a name (`incorrect (12)`), two counts in parentheses or
